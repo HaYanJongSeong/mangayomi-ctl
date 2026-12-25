@@ -1,0 +1,17 @@
+mangayomi-ctl
+Copyright 2026 HaYanJongSeong
+
+This product includes software developed by third parties:
+
+1. isar_community 3.4.1 core (vendor/libisar.so)
+   - Apache License 2.0 — see vendor/LICENSE-isar_community
+   - https://pub.dev/packages/isar_community  (isar-community project)
+
+2. Mangayomi Glitch models / schema (schema.json, rattle/src/schema_data.rs)
+   - Generated from the Isar collection schemas of Mangayomi Glitch
+     (fork of Mangayomi; Copyright 2023 Moustapha Kodjo Amadou, Apache-2.0)
+   - Only field names/types/ids required for Isar interoperability are included.
+
+3. Rattle (build tool used for the optional rattle/ build)
+   - Copyright 2026 Anthropic PBC, Apache-2.0
+   - https://github.com/anthropics/rattle

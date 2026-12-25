@@ -149,9 +149,26 @@ source 554316969: name=Anikiga lang=tr ver=0.1.4 added=true itemType=ItemType.ma
 settings: showNSFW=true repos manga=6 anime=2 novel=3 last=Mangayomi Forked
 ```
 
-적용 전 백업 2개(5MB 스냅샷, verify ok)는
-`~/ShareDrive/Hermes/.hermes/backups/mangayomi-db/` 에 보관했습니다.
+적용 전 백업(5MB 스냅샷, verify ok)은 `~/ShareDrive/Hermes/.hermes/backups/mangayomi-db/` 에
+보관했습니다(14:52 2개, 14:56 재적용분 2개).
 
-참고: 실제 DB 상태는 세션 중 외부 요인(앱 실행/저장소 동기화)으로 여러 번 바뀌었습니다
+참고: 실제 DB 상태는 세션 중 외부 요인(앱 실행, 다른 작업의 복원/정리)으로 여러 번 바뀌었습니다
 (`total=3282 added=382 repos 6/2/3` ↔ `total=2941 added=41 repos 5/1/2`).
-위 적용은 마지막으로 `2941/41/5-1-2` 상태에서 수행했습니다.
+14:52 적용·검증 후 14:55경 외부에서 `db-backups/mangayomiDb-145519-preclean.isar` 백업과 함께
+DB가 `2941/41/5-1-2`로 되돌아가 있어, 14:56 앱이 닫힌 상태에서 **다시 적용**했습니다:
+
+```
+$ mgctl --dir ... install mangayomi_forked_merge.json
+installed 341 extensions (requested 342, already added 1, duplicate ids 0)
+repos added: manga=1 anime=1 novel=1
+repos total: manga=6 anime=2 novel=3
+$ mgctl --dir ... status
+sources: total=3282 added=382
+settings: id=227 showNSFW=true
+repos: manga=6 anime=2 novel=3
+$ mgctl --dir ... verify
+verify: ok
+```
+
+재적용 후 사본을 Dart 모델로 다시 읽어 `Anikiga` 소스와 설정 6/2/3을 확인했고,
+20초 뒤에도 상태가 유지됨을 확인했습니다.

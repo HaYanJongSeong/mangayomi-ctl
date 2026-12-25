@@ -116,7 +116,8 @@ Rattle 바이너리는 `libisar.so`를 동적으로 링크하므로(`rpath $ORIG
 - Rattle `dev`/`o3`/`wp` 빌드가 Rust release와 동일한 결과를 출력함(패리티)
 - 실제 DB에도 적용 완료(앱이 닫힌 틈): `install` → `installed 341 extensions (requested 342, already added 1)`,
   `repos added manga=1 anime=1 novel=1`, 이후 `total=3282 added=382, showNSFW=true, repos 6/2/3`,
-  `verify: ok`, Dart 모델 읽기 정상. 적용 전 백업 2개는 ShareDrive `.hermes/backups/mangayomi-db/` 보관.
+  `verify: ok`, Dart 모델 읽기 정상. 적용 전 백업은 ShareDrive `.hermes/backups/mangayomi-db/` 보관.
+  (14:52 적용 후 외부 복원으로 되돌아가 14:56 다시 적용·검증함 — `docs/verification.md` §4)
 
 ## 사용 예
 

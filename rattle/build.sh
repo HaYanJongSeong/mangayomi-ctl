@@ -92,7 +92,15 @@ fi
 "$RATTLE" imports $LIB_FLAG --crate-name "$NAME" --output "$OUT/$NAME.imports.o" "$OUT/$NAME.rto" "${LIB_OBJ[@]}"
 
 # 5. System linker builds the image: libc + libisar.so + the imports stub.
-LIBISAR="${MGCTL_LIBISAR:-$ROOT/../rust/vendor/libisar.so}"
+LIBISAR="${MGCTL_LIBISAR:-}"
+if [ -z "$LIBISAR" ]; then
+  for cand in "$ROOT/../rust/vendor/libisar.so" "$ROOT/../vendor/libisar.so" "$ROOT/vendor/libisar.so" "$HOME/ShareDrive/Hermes/.hermes/tools/mangayomi-ctl/rust/vendor/libisar.so"; do
+    if [ -f "$cand" ]; then
+      LIBISAR="$cand"
+      break
+    fi
+  done
+fi
 cp -f "$LIBISAR" "$OUT/libisar.so"
 cc "$OUT/$NAME.imports.o" "$OUT/libisar.so" -Wl,-rpath,'$ORIGIN' -o "$OUT/$NAME.image"
 

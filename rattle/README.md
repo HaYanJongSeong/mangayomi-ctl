@@ -73,5 +73,9 @@ Rattle CLI는 외부 함수(`extern "C"`)를 쓰는 프로그램을 `build` 한 
 - `libisar.so` 동적 링크가 필요합니다.
 - Rust 버전(`../src`)과 동작은 동일하지만, 스키마 속성 인덱스는 `schema_data.rs`의 상수를 사용합니다.
   스키마를 바꾸면 `schema_data.rs`도 다시 생성해야 합니다.
+- `check-video`/`verify-all`은 **Rust 크레이트 전용**입니다(ureq+rustls, AES-128, ffmpeg 게이트).
+  Rattle은 crates.io 의존성·TLS를 지원하지 않아 이 두 명령은 Rattle 포트에 넣지 않았고,
+  기존 명령은 `./build.sh o3`로 계속 빌드·동작합니다.
+- `build.sh`는 `libisar.so`를 `../rust/vendor/libisar.so` → `../vendor/libisar.so` → `vendor/libisar.so` 순으로 찾습니다.
 - `add-ext`가 기록하는 `updatedAt`은 Rattle 빌드에서 초 단위(`time()`×1000)로 기록되어 ms 끝자리가 `000`입니다.
   Rust 빌드는 실제 ms입니다.

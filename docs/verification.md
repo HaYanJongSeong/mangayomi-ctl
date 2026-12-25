@@ -379,3 +379,41 @@ verify: ok
   `inputs=["q"]`, `scripts=["/assets/app.js"]`, `m3u8=true`, `api=["/api/bootstrap?v=1"]`.
 - `live.json` 앞 3건 실프로브 → `3HENTAI` 200(HTML 저장), `AsmHentai` 오류 기록 후 계속, `DLsite` 200.
 - 스킬 `mangayomi-ctl`의 v0.3.0 `probe`/`ext-new` 명령 표기 제거, `mango-site-extension`은 host 기준 중복 규칙으로 갱신.
+
+## 7. v0.2.x 영상 재생 검증 (`check-video` / `verify-all`, 2026-12-25)
+
+### 7.1 도구 구현·정적 검사
+
+- `src/video.rs`: 순수 Rust HTTP(ureq 3.5 + rustls, curl 없음) 2-프로브(UA만 / UA+Referer),
+  `Range: bytes=0-524287`, MP4/TS/WebM/FLV/AVI/이미지/HTML magic, HLS 마스터→변형 1회 추적,
+  세그먼트 확인, `#EXT-X-KEY:AES-128` Rust 복호화 + `#EXT-X-MAP` init 결합, 외부 ffprobe/ffmpeg 디코드(rc=0),
+  5xx/429·단문 응답·연결 리셋 재시도. JSON 출력.
+- `src/verify_all.rs`: DB `isAdded=true && itemType=1` 소스 목록(읽기 전용) + `extensions/ko/*.js` 매칭,
+  harness JSON(`out_*.json`, `videos` 배열/`raw` JSON, `127.0.0.1:18080/p?u=` 프록시 해제) URL 추출,
+  워커 24개 병렬 매트릭스, 판정·사유 분류, JSON 저장.
+- `cargo test --release` → 22 passed (신규 video 단위 테스트 4개 포함)
+- `cargo clippy --all-targets -- -D warnings` 통과, `cargo fmt --check` 통과
+- `cargo build --release` → `mgctl 0.2.1`
+- Rattle `./rattle/build.sh o3 mgctl_o3` → rc=0, `mgctl 0.2.1` (6s; `libisar.so` 탐색 경로 수정)
+- 단일 URL 실측:
+  - AV조아(sg2389sgjjsk352.org) → UA 403 / Referer 206 mp4, 디코드 h264 1280x720 rc=0 → `통과(Referer 필요)`
+  - 레고티비·링크애니·티비몬(AES-128 + 위장 확장자 .png/.gif/.css HLS) → 복호화 후 h264 1920x1080 rc=0 → 통과
+  - 야동몬 cdn.namucdn.org(무서명) → 403 토큰필요 / sign API(`/api/video/sign?key=...`) 반환 URL → 206 mp4 rc=0
+  - vod.catopolice.com HLS → UA만 200 + 세그먼트 TS 복호화 디코드 h264 1280x720 rc=0, Referer 403 → `통과(Referer 금지: UA만)`
+
+### 7.2 전수조사 (DB added=true 영상 확장 31개)
+
+- DB 스냅샷: `scratch/collab/verify-all-1225/snapshot` (앱 실행 중이라 최신 백업 사본 사용, 실DB 무변경)
+- harness: `verify-all-1225/harness`에 31개 최신 실행 결과(out 31개) + 기존 `playback-audit-1225/out`, `out2`,
+  `retry-fix-1225`, `bulk-ext-1225` 결과 145개 JSON 재사용.
+- 실행: `mgctl --dir <snapshot> verify-all --ext-dir extensions/ko --results ... --workers 24 --timeout 15 --json report3.json`
+- 결과: **총 31 | 통과 18 | 실패 13**
+  - 통과: AV조아, XX조아, 야통령, 별별티비, 왕부랄(Referer 필요), 좋은티비·티비좋아·티비차차(Referer 금지: UA만),
+    야동몬·야동위키(sign API 패치 후), 레고티비·링크애니·티비몬(AES HLS 복호화), IPTV, PigAV, XVIDEOS,
+    라이브 TV·라디오, 삼성 TV 플러스
+  - 실패: AV핑유걸 404, Faapy 200 1x1 GIF(43B), OnlyHentaiStuff 404, 야동데이 403 Referer(업스트림 403),
+    무비코·애니365 harness videos=0, 애니라이프·애니위크·티비룸·티비착 harness 403/차단,
+    애니24·티비위키 harness 연결불가, Jellyfin 설정 필요
+- 소스 패치(파일 반영, DB는 앱 종료 후 add-ext 대기): Avjoa·Xxjoa·Yadongday·Ani365 getVideoList에 Referer 추가,
+  Yadongwiki에 `/api/video/sign` 블록 추가.
+- 산출물: `~/ShareDrive/Hermes/.hermes/cache/scratch/collab/verify-all-1225/{report3.json,table3.txt,harness/}`

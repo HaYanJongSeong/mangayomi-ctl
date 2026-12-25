@@ -20,6 +20,8 @@ Rust 구현이 본체이며, Anthropic의 [Rattle](https://github.com/anthropics
 | `mgctl search <text> [LIMIT]` | 소스 이름 부분검색(대소문자 무시) |
 | `mgctl verify` | Isar 자체 무결성 검사(`isar_instance_verify`) |
 | `mgctl backup [DEST]` | DB 파일을 백업 복사 |
+| `mgctl check-video <url> [--referer U] [--ua U] [--timeout N] [--no-decode] [--retries N] [--header 'K: V']` | 순수 Rust HTTP(ureq+rustls)로 (a) UA만 (b) UA+Referer 두 프로브 → 상태/코덱 magic/HLS 세그먼트 검사 + ffmpeg 디코드 rc=0 → JSON 출력 |
+| `mgctl verify-all [--ext-dir DIR] [--results DIR ...] [--workers 24] [--json OUT] [--timeout N] [--no-decode] [--urls-per-ext N] [--filter TEXT]` | DB `added=true` 영상 확장 전체를 기존 harness 결과(`out_*.json`)의 URL로 병렬 검증 → 통과/실패 표 + 사유 분류 + JSON |
 
 공통 옵션:
 
@@ -95,6 +97,43 @@ mgctl --dir "$DB" status
 성공 시 `url`, `len`, `file`(저장한 HTML), `title`, `gen`(`<meta name="generator">`), `forms`(action들),
 `inputs`(name들), `scripts`(`<script src>`들), `wp`/`gnu`/`xe`/`m3u8` 힌트, `api`(HTML 안의 `/api/...` 후보).
 연결 오류·비200 응답도 레코드로 남기고 다음 사이트로 계속 진행합니다.
+
+### 영상 재생 검증 (`check-video`, `verify-all`)
+
+두 명령 모두 HTTP 요청은 **순수 Rust**(`ureq` 3.5 + rustls, curl 서브프로세스 없음)로 보냅니다.
+외부 프로세스는 디코드 게이트(`ffprobe`/`ffmpeg`)에만 사용합니다.
+
+```
+mgctl check-video <URL> [--referer U] [--ua U] [--timeout 20] [--no-decode]
+                         [--retries 3] [--header "Cookie: ..."] [--header "Origin: ..."]
+```
+
+- 프로브 A: `User-Agent`만, 프로브 B: `User-Agent` + `Referer`(미지정 시 URL origin + `/`).
+- 각 프로브는 `Range: bytes=0-524287`로 앞 512 KiB만 읽고 상태/Content-Type/본문 magic을 판정:
+  MP4(`ftyp/styp/moov/moof`), MPEG-TS(`0x47` sync 188바이트), WebM/FLV/AVI, 이미지/HTML/텍스트.
+- `#EXTM3U`는 마스터 → 변형 플레이리스트 1회 추적 후 첫 세그먼트를 같은 헤더로 확인.
+  `#EXT-X-KEY:METHOD=AES-128`이면 키를 받아 **Rust에서 AES-128-CBC 복호화**하고,
+  `#EXT-X-MAP`이 있으면 init 세그먼트를 합쳐 임시 파일로 ffmpeg에 넘깁니다
+  (ffmpeg HLS 디먹서가 `.gif`/`.css`/`.png` 같은 위장 확장자 세그먼트를 거부하는 문제 우회).
+- HTTP가 통과하면 `ffprobe`(코덱·해상도)와 `ffmpeg -t 2 -an -f null -`(rc=0)로 디코드 게이트를 실행합니다.
+  연결 리셋(국내 ISP 필터)은 `--retries`로 재시도하고, 5xx/429·비정상 단문 응답도 재시도합니다.
+- 결과 JSON: `ok/pass`, `verdict`, `reason`, `probes.{ua,referer}.{status,kind,bytes,detail,segment,body_snippet}`,
+  `decode.{available,ok,rc,ffprobe_rc,codec,width,height,error}`, `elapsed_ms`.
+- 판정 예: `통과(Referer 필요)`, `통과(Referer 금지: UA만)`, `통과(UA/Referer 모두)`,
+  `403 토큰필요`, `403 Referer`, `404`, `연결불가`, `디코드실패`, `재생불가(세그먼트/본문)`.
+
+```
+mgctl --dir <DBDIR> verify-all [--ext-dir extensions/ko] [--results DIR ...]
+                               [--workers 24] [--timeout 20] [--json report.json]
+```
+
+- DB에서 `isAdded=true && itemType=1`인 소스를 읽어(읽기 전용) `extensions/ko/*.js` 메타데이터와 매칭합니다.
+- `--results` 디렉터리들의 harness JSON에서 `videos`(배열 또는 `{count,raw}` 문자열)의 URL과 헤더를 추출하고,
+  `http://127.0.0.1:18080/p?u=...` 프록시 URL은 실제 URL로 풀어서 사용합니다.
+  `--results` 미지정 시 `~/ShareDrive/Hermes/.hermes/cache/scratch/collab` 아래 알려진 결과 폴더를 자동 사용합니다.
+- 각 URL에 대해 `check-video`와 같은 2-프로브 + 디코드 매트릭스를 워커 24개(기본)로 병렬 실행하고
+  표(`확장 | UA만 | Referer | 판정 | 사유 | URL`), 사유별 집계, 실패 상세, JSON을 출력합니다.
+- URL이 없는 소스는 `URL 없음(harness ...)` 사유로 표시합니다(확장 파일/하네스 오류 구분).
 
 ### 삭제·정리·저장소
 

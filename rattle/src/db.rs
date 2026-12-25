@@ -159,6 +159,17 @@ impl Db {
         let rc = unsafe { isar_instance_verify(self.instance, txn.ptr) };
         check(rc)
     }
+
+    pub fn delete_sources(&self, txn: &Txn, ids: &Vec<i64>) -> Result<u32, String> {
+        if ids.len() == 0 {
+            return Ok(0);
+        }
+        let mut count: u32 = 0;
+        let len = ids.len() as u32;
+        let rc = unsafe { isar_delete_all(self.sources.ptr, txn.ptr, ids.as_ptr(), len, &mut count) };
+        check(rc)?;
+        Ok(count)
+    }
 }
 
 impl Drop for Db {

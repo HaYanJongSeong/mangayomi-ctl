@@ -1,6 +1,7 @@
 //! mgctl subcommands for the Rattle build.
 
 use crate::db::Db;
+use crate::ext::json_escape;
 use crate::json::{apply_edits, elements, member, matching, parse_i64, skip_ws};
 use crate::obj::Obj;
 use crate::schema_data::*;
@@ -557,4 +558,211 @@ pub fn print_install(report: &InstallReport, backup_path: &str) {
         manga_total, anime_total, novel_total
     );
     println!("backup: {}", backup_path);
+}
+
+fn repo_kind_index(kind: &str) -> Result<usize, String> {
+    if kind == "manga" {
+        return Ok(0);
+    }
+    if kind == "anime" {
+        return Ok(1);
+    }
+    if kind == "novel" {
+        return Ok(2);
+    }
+    Err(format!(
+        "type must be manga|anime|novel (got `{}`)",
+        kind
+    ))
+}
+
+pub fn add_repo(
+    db: &Db,
+    type_name: &str,
+    name: &str,
+    website: &str,
+    url: &str,
+) -> Result<(), String> {
+    let idx = repo_kind_index(type_name)?;
+    let key = REPO_KEYS[idx];
+    let mut txn = db.begin(true)?;
+    let json = db.export_settings_json(&txn)?;
+    let Some((row_s, row_e)) = settings_row(&json) else {
+        return Err(String::from("settings row 227 not found"));
+    };
+    let row = &json[row_s..row_e];
+    let Some(m) = member(row, key) else {
+        return Err(format!("settings has no `{}` member", key));
+    };
+    if m.is_string || m.start >= m.end || row[m.start] != b'[' {
+        return Err(format!("settings.{} is not an array", key));
+    }
+    let elems = elements(row, m.start, m.end - 1);
+    let mut duplicate = false;
+    let mut i: usize = 0;
+    while i < elems.len() {
+        let (a, b) = elems[i];
+        let item = &row[a..b];
+        if let Some(u) = member(item, "jsonUrl") {
+            if u.is_string {
+                let found = String::from_utf8_lossy(&item[u.start..u.end]).to_string();
+                if found.as_str() == url {
+                    duplicate = true;
+                    break;
+                }
+            }
+        }
+        i += 1;
+    }
+    if duplicate {
+        db.commit(&mut txn)?;
+        println!("already exists: {}", url);
+        return Ok(());
+    }
+    let mut new_array: Vec<u8> = Vec::new();
+    new_array.push(b'[');
+    let mut inner_s: usize = m.start + 1;
+    let mut inner_e: usize = m.end - 1;
+    while inner_s < inner_e {
+        let c = row[inner_s];
+        if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
+            inner_s += 1;
+        } else {
+            break;
+        }
+    }
+    while inner_e > inner_s {
+        let c = row[inner_e - 1];
+        if c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
+            inner_e -= 1;
+        } else {
+            break;
+        }
+    }
+    if inner_e > inner_s {
+        let mut p: usize = inner_s;
+        while p < inner_e {
+            new_array.push(row[p]);
+            p += 1;
+        }
+        new_array.push(b',');
+    }
+    let repo_json = format!(
+        "{{\"name\":{},\"website\":{},\"jsonUrl\":{},\"hidden\":false}}",
+        json_escape(name),
+        json_escape(website),
+        json_escape(url)
+    );
+    let rb = repo_json.as_bytes();
+    let mut k: usize = 0;
+    while k < rb.len() {
+        new_array.push(rb[k]);
+        k += 1;
+    }
+    new_array.push(b']');
+    let mut edits: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    edits.push((row_s + m.start, row_s + m.end, new_array));
+    let mut updated = apply_edits(&json, &edits);
+    db.import_settings_json(&txn, &mut updated)?;
+    db.commit(&mut txn)?;
+    println!("added repo [{}] {} -> {}", type_name, name, url);
+    Ok(())
+}
+
+pub fn rm_repo(db: &Db, url: &str) -> Result<(), String> {
+    let mut txn = db.begin(true)?;
+    let json = db.export_settings_json(&txn)?;
+    let Some((row_s, row_e)) = settings_row(&json) else {
+        return Err(String::from("settings row 227 not found"));
+    };
+    let row = &json[row_s..row_e];
+    let mut edits: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    let mut removed: usize = 0;
+    let mut idx: usize = 0;
+    while idx < 3 {
+        let key = REPO_KEYS[idx];
+        if let Some(m) = member(row, key) {
+            if !m.is_string && m.start < m.end && row[m.start] == b'[' {
+                let elems = elements(row, m.start, m.end - 1);
+                let mut kept: Vec<Vec<u8>> = Vec::new();
+                let mut i: usize = 0;
+                while i < elems.len() {
+                    let (a, b) = elems[i];
+                    let item = &row[a..b];
+                    let mut drop = false;
+                    if let Some(u) = member(item, "jsonUrl") {
+                        if u.is_string {
+                            let found = String::from_utf8_lossy(&item[u.start..u.end]).to_string();
+                            if found.as_str() == url {
+                                drop = true;
+                            }
+                        }
+                    }
+                    if drop {
+                        removed += 1;
+                    } else {
+                        kept.push(item.to_vec());
+                    }
+                    i += 1;
+                }
+                if kept.len() != elems.len() {
+                    let mut new_array: Vec<u8> = Vec::new();
+                    new_array.push(b'[');
+                    let mut k: usize = 0;
+                    while k < kept.len() {
+                        if k > 0 {
+                            new_array.push(b',');
+                        }
+                        let mut p: usize = 0;
+                        while p < kept[k].len() {
+                            new_array.push(kept[k][p]);
+                            p += 1;
+                        }
+                        k += 1;
+                    }
+                    new_array.push(b']');
+                    edits.push((row_s + m.start, row_s + m.end, new_array));
+                }
+            }
+        }
+        idx += 1;
+    }
+    if edits.len() == 0 {
+        db.commit(&mut txn)?;
+        println!("removed {} repo entries for {}", removed, url);
+        return Ok(());
+    }
+    let n = edits.len();
+    let mut order: Vec<usize> = Vec::new();
+    let mut oi: usize = 0;
+    while oi < n {
+        order.push(oi);
+        oi += 1;
+    }
+    let mut a: usize = 0;
+    while a < n {
+        let mut b: usize = 0;
+        while b + 1 < n - a {
+            let x = order[b];
+            let y = order[b + 1];
+            if edits[x].0 > edits[y].0 {
+                order[b] = y;
+                order[b + 1] = x;
+            }
+            b += 1;
+        }
+        a += 1;
+    }
+    let mut ordered: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    let mut q: usize = 0;
+    while q < n {
+        let ix = order[q];
+        ordered.push((edits[ix].0, edits[ix].1, edits[ix].2.as_slice().to_vec()));
+        q += 1;
+    }
+    let mut updated = apply_edits(&json, &ordered);
+    db.import_settings_json(&txn, &mut updated)?;
+    db.commit(&mut txn)?;
+    println!("removed {} repo entries for {}", removed, url);
+    Ok(())
 }

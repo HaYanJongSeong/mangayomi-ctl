@@ -202,6 +202,21 @@ impl Db {
         self.sys.check(rc)
     }
 
+    /// Deletes rows by id inside `txn` and returns the deleted count.
+    pub fn delete_ids(&self, txn: &Txn<'_>, table: &Table, ids: &[i64]) -> Result<u32> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let len = u32::try_from(ids.len()).context("too many ids to delete")?;
+        let mut count = 0u32;
+        // SAFETY: `table` and `txn` are live for this borrow; `ids` holds `len`
+        // elements and `count` is a valid out-pointer.
+        let rc =
+            unsafe { (self.sys.delete_all)(table.ptr, txn.ptr, ids.as_ptr(), len, &raw mut count) };
+        self.sys.check(rc)?;
+        Ok(count)
+    }
+
     fn build_all_query(&self, table: &Table) -> Result<*mut c_void> {
         // SAFETY: `table.ptr` is a live collection for this borrow.
         let builder = unsafe { (self.sys.qb_create)(table.ptr) };

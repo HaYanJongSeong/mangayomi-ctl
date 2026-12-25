@@ -4,7 +4,8 @@
 ([github.com/anthropics/rattle](https://github.com/anthropics/rattle), 2026 리서치 프리뷰)로,
 `#![dialect(Rust)]` / `.rs` 파일은 Rust 다이얼렉트로 컴파일됩니다.
 
-이 디렉터리의 코드는 Rust 크레이트(`../src`)와 같은 기능(status/nsfw/repos/search/verify/backup/install)을
+이 디렉터리의 코드는 Rust 크레이트(`../src`)와 같은 기능(status/nsfw/repos/search/verify/backup/install/
+add-ext/rm-ext/cleanup-lang/add-repo/rm-repo)을
 Rattle Rust 다이얼렉트로 다시 쓴 것이며, 외부 크레이트(clap/serde_json 등) 없이 표준 라이브러리와
 `libisar.so` C FFI만 사용합니다.
 
@@ -14,10 +15,11 @@ Rattle Rust 다이얼렉트로 다시 쓴 것이며, 외부 크레이트(clap/se
 |---|---|
 | `src/main.rs` | CLI 인자 파싱, 기본 DB 경로(XDG 문서 폴더), 명령 디스패치 |
 | `src/ffi.rs` | `libisar.so` C ABI `unsafe extern "C"` 선언 |
-| `src/db.rs` | Isar 인스턴스/컬렉션/트랜잭션 래퍼, JSON import/export |
+| `src/db.rs` | Isar 인스턴스/컬렉션/트랜잭션 래퍼, JSON import/export, id 일괄 삭제(`isar_delete_all`) |
 | `src/obj.rs` | Isar 오브젝트 바이너리 디코딩(bool/byte/string) |
 | `src/json.rs` | 문자열 인식 JSON 텍스트 스캐너(배열 원소 분리, 멤버 추출, 치환) |
-| `src/cmds.rs` | 각 명령 구현과 install 병합 로직 |
+| `src/cmds.rs` | status/nsfw/repos/search/verify/install/add-repo/rm-repo 구현 |
+| `src/ext.rs` | JS `mangayomiSources` 관대한 파서, add-ext/rm-ext/cleanup-lang, JSON 문자열 이스케이프 |
 | `src/backup.rs` | 백업 복사, `/proc/<pid>/fd` 기반 DB 락 검사 |
 | `src/util.rs` | C 문자열 변환, 오류 메시지, 소문자 변환 |
 | `src/schema_data.rs` | `schema.json` + 스키마 상수(생성 파일) |
@@ -68,3 +70,5 @@ Rattle CLI는 외부 함수(`extern "C"`)를 쓰는 프로그램을 `build` 한 
 - `libisar.so` 동적 링크가 필요합니다.
 - Rust 버전(`../src`)과 동작은 동일하지만, 스키마 속성 인덱스는 `schema_data.rs`의 상수를 사용합니다.
   스키마를 바꾸면 `schema_data.rs`도 다시 생성해야 합니다.
+- `add-ext`가 기록하는 `updatedAt`은 Rattle 빌드에서 초 단위(`time()`×1000)로 기록되어 ms 끝자리가 `000`입니다.
+  Rust 빌드는 실제 ms입니다.

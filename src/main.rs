@@ -3,6 +3,7 @@
 mod backup;
 mod commands;
 mod db;
+mod ext;
 mod install;
 mod object;
 mod schema;
@@ -70,6 +71,91 @@ enum Command {
         /// Destination file, or existing directory for a timestamped copy
         dest: Option<PathBuf>,
     },
+    /// Register a local extension from a JavaScript file
+    AddExt {
+        /// Path to the extension .js file
+        file: PathBuf,
+        /// Override the extension name
+        #[arg(long)]
+        name: Option<String>,
+        /// Override the language code (default: from JS or ko)
+        #[arg(long)]
+        lang: Option<String>,
+        /// Override the content type
+        #[arg(long = "type", value_enum)]
+        kind: Option<Kind>,
+        /// Override the base URL
+        #[arg(long = "base-url")]
+        base_url: Option<String>,
+        /// Override the icon URL
+        #[arg(long = "icon-url")]
+        icon_url: Option<String>,
+        /// Mark the extension as NSFW
+        #[arg(long)]
+        nsfw: bool,
+    },
+    /// Delete a source by exact id or name substring
+    RmExt {
+        /// Source id (digits) or part of the source name
+        target: String,
+    },
+    /// Delete added extensions from a backup JSON whose lang is not the kept lang
+    CleanupLang {
+        /// Backup JSON with an `extensions` array
+        json: PathBuf,
+        /// Language to keep
+        #[arg(default_value = "ko")]
+        lang: String,
+    },
+    /// Add an extension repository to settings
+    AddRepo {
+        /// manga, anime or novel
+        #[arg(value_enum)]
+        kind: Kind,
+        name: String,
+        website: String,
+        /// Repository index JSON URL
+        json_url: String,
+    },
+    /// Remove extension repository entries by jsonUrl
+    RmRepo {
+        /// Repository index JSON URL
+        json_url: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Kind {
+    Manga,
+    Anime,
+    Novel,
+}
+
+impl Kind {
+    fn index(self) -> usize {
+        match self {
+            Self::Manga => 0,
+            Self::Anime => 1,
+            Self::Novel => 2,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Manga => "manga",
+            Self::Anime => "anime",
+            Self::Novel => "novel",
+        }
+    }
+
+    fn from_item_type(value: i64) -> Option<Self> {
+        match value {
+            0 => Some(Self::Manga),
+            1 => Some(Self::Anime),
+            2 => Some(Self::Novel),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -103,7 +189,16 @@ fn run() -> Result<()> {
         return Ok(());
     }
 
-    let backup_path = if matches!(&command, Command::Nsfw { .. } | Command::Install { .. }) {
+    let backup_path = if matches!(
+        &command,
+        Command::Nsfw { .. }
+            | Command::Install { .. }
+            | Command::AddExt { .. }
+            | Command::RmExt { .. }
+            | Command::CleanupLang { .. }
+            | Command::AddRepo { .. }
+            | Command::RmRepo { .. }
+    ) {
         let path = backup::backup_db(&db_dir, &backup_dir)?;
         println!("backup: {}", path.display());
         path
@@ -124,6 +219,68 @@ fn run() -> Result<()> {
         Command::Search { text, limit } => commands::search(&db, &text, limit),
         Command::Verify => commands::verify(&db),
         Command::Backup { .. } => Ok(()),
+        Command::AddExt {
+            file,
+            name,
+            lang,
+            kind,
+            base_url,
+            icon_url,
+            nsfw,
+        } => {
+            let options = ext::AddExtOptions {
+                name,
+                lang,
+                kind,
+                base_url,
+                icon_url,
+                nsfw,
+            };
+            ext::add_ext(&db, &file, &options).with_context(|| {
+                format!(
+                    "add-ext failed and was rolled back; backup kept at {}",
+                    backup_path.display()
+                )
+            })
+        }
+        Command::RmExt { target } => ext::rm_ext(&db, &target).with_context(|| {
+            format!(
+                "rm-ext failed and was rolled back; backup kept at {}",
+                backup_path.display()
+            )
+        }),
+        Command::CleanupLang { json, lang } => {
+            let payload = read_json(&json)?;
+            ext::cleanup_lang(&db, &payload, &lang)
+                .map(|_| ())
+                .with_context(|| {
+                    format!(
+                        "cleanup-lang failed and was rolled back; backup kept at {}",
+                        backup_path.display()
+                    )
+                })
+        }
+        Command::AddRepo {
+            kind,
+            name,
+            website,
+            json_url,
+        } => commands::add_repo(&db, kind, &name, &website, &json_url).with_context(|| {
+            format!(
+                "add-repo failed and was rolled back; backup kept at {}",
+                backup_path.display()
+            )
+        }),
+        Command::RmRepo { json_url } => {
+            commands::rm_repo(&db, &json_url)
+                .map(|_| ())
+                .with_context(|| {
+                    format!(
+                        "rm-repo failed and was rolled back; backup kept at {}",
+                        backup_path.display()
+                    )
+                })
+        }
     }
 }
 

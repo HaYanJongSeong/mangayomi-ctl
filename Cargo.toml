@@ -1,10 +1,10 @@
 [package]
 name = "mgctl"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.87"
 license = "MIT OR Apache-2.0"
-description = "Direct-Isar CLI for Mangayomi Glitch: status, NSFW toggle, repositories, extension install, search"
+description = "Direct-Isar CLI for Mangayomi Glitch: status, NSFW, repositories, extensions, search"
 repository = "https://github.com/HaYanJongSeong/mangayomi-ctl"
 
 [dependencies]

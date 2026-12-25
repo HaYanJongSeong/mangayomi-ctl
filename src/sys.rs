@@ -76,6 +76,8 @@ pub struct Sys {
     pub free_c_object_set: unsafe extern "C" fn(*mut CObjectSet),
     pub json_import:
         unsafe extern "C" fn(*mut Collection, *mut Txn, *const c_char, *mut u8, u32) -> i64,
+    pub delete_all:
+        unsafe extern "C" fn(*mut Collection, *mut Txn, *const i64, u32, *mut u32) -> i64,
 }
 
 impl Sys {
@@ -107,6 +109,7 @@ impl Sys {
             free_json: sym(&lib, "isar_free_json")?,
             free_c_object_set: sym(&lib, "isar_free_c_object_set")?,
             json_import: sym(&lib, "isar_json_import")?,
+            delete_all: sym(&lib, "isar_delete_all")?,
             _lib: lib,
         })
     }

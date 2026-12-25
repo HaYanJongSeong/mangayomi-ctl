@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::Kind;
 use crate::db::{Db, Txn};
 use crate::install;
 use crate::object::Obj;
@@ -164,6 +165,73 @@ pub fn verify(db: &Db) -> Result<()> {
     Ok(())
 }
 
+/// Adds an extension repository to the selected settings list.
+///
+/// Entries already present by `jsonUrl` are not duplicated.
+pub fn add_repo(db: &Db, kind: Kind, name: &str, website: &str, json_url: &str) -> Result<()> {
+    let txn = db.begin(true)?;
+    let mut rows = settings_rows(db, &txn)?;
+    let duplicate;
+    {
+        let row = rows
+            .iter_mut()
+            .find(|row| row.get("id").and_then(Value::as_i64) == Some(SETTINGS_ROW_ID))
+            .ok_or_else(|| anyhow!("settings row {SETTINGS_ROW_ID} not found"))?;
+        let list = repo_list_mut(row, REPO_KEYS[kind.index()].1)?;
+        duplicate = list
+            .iter()
+            .any(|repo| repo.get("jsonUrl").and_then(Value::as_str) == Some(json_url));
+        if !duplicate {
+            list.push(json!({
+                "name": name,
+                "website": website,
+                "jsonUrl": json_url,
+                "hidden": false
+            }));
+        }
+    }
+    if duplicate {
+        txn.commit()?;
+        println!("already exists: {json_url}");
+        return Ok(());
+    }
+    let bytes =
+        serde_json::to_vec(&Value::Array(rows)).context("cannot serialize settings update")?;
+    db.import_json(&txn, &db.settings, "id", &bytes)
+        .context("updating extension repositories failed")?;
+    txn.commit()?;
+    println!("added repo [{}] {name} -> {json_url}", kind.label());
+    Ok(())
+}
+
+/// Removes every repository entry with `json_url` from the three settings lists.
+pub fn rm_repo(db: &Db, json_url: &str) -> Result<usize> {
+    let txn = db.begin(true)?;
+    let mut rows = settings_rows(db, &txn)?;
+    let mut removed = 0usize;
+    {
+        let row = rows
+            .iter_mut()
+            .find(|row| row.get("id").and_then(Value::as_i64) == Some(SETTINGS_ROW_ID))
+            .ok_or_else(|| anyhow!("settings row {SETTINGS_ROW_ID} not found"))?;
+        for (_, key) in REPO_KEYS {
+            let list = repo_list_mut(row, key)?;
+            let before = list.len();
+            list.retain(|repo| repo.get("jsonUrl").and_then(Value::as_str) != Some(json_url));
+            removed += before - list.len();
+        }
+    }
+    if removed > 0 {
+        let bytes =
+            serde_json::to_vec(&Value::Array(rows)).context("cannot serialize settings update")?;
+        db.import_json(&txn, &db.settings, "id", &bytes)
+            .context("updating extension repositories failed")?;
+    }
+    txn.commit()?;
+    println!("removed {removed} repo entries for {json_url}");
+    Ok(removed)
+}
+
 /// Installs extensions and repositories from a parsed backup JSON.
 pub fn install(db: &Db, payload: &Value, backup_path: &Path) -> Result<()> {
     let report = install::install(db, payload).with_context(|| {
@@ -190,4 +258,16 @@ fn settings_rows(db: &Db, txn: &Txn<'_>) -> Result<Vec<Value>> {
 
 fn repo_len(row: &Value, key: &str) -> usize {
     row.get(key).and_then(Value::as_array).map_or(0, Vec::len)
+}
+
+fn repo_list_mut<'a>(row: &'a mut Value, key: &str) -> Result<&'a mut Vec<Value>> {
+    let object = row
+        .as_object_mut()
+        .ok_or_else(|| anyhow!("settings row is not an object"))?;
+    let slot = object.entry(key.to_owned()).or_insert_with(|| json!([]));
+    if slot.is_null() {
+        *slot = json!([]);
+    }
+    slot.as_array_mut()
+        .ok_or_else(|| anyhow!("settings.{key} is not an array"))
 }

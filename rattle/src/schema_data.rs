@@ -13,3 +13,4 @@ pub const SRC_ITEM_TYPE: usize = 19;
 pub const SRC_LANG: usize = 20;
 pub const SRC_NAME: usize = 22;
 pub const SRC_VERSION: usize = 35;
+pub const SRC_BASE_URL: usize = 3;

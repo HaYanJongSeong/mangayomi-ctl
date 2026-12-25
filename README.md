@@ -12,6 +12,11 @@ Rust 구현이 본체이며, Anthropic의 [Rattle](https://github.com/anthropics
 | `mgctl nsfw on\|off` | `Settings.showNSFW` 변경 |
 | `mgctl repos` | 등록된 확장 저장소(manga/anime/novel) 목록 |
 | `mgctl install <backup.json>` | 백업/병합 JSON의 `extensions` + `extension_repositories` 병합 |
+| `mgctl add-ext <file.js> [옵션]` | JS 확장 파일의 `mangayomiSources`를 파싱해 로컬 확장 등록·갱신(멱등) |
+| `mgctl rm-ext <name\|id>` | 소스 삭제(숫자 = 정확한 id, 그 외 = 이름 부분일치) |
+| `mgctl cleanup-lang <json> [lang=ko]` | 그 JSON의 `extensions` id에 속하며 `isAdded`이고 `lang`이 keep이 아닌 소스 삭제 |
+| `mgctl add-repo <manga\|anime\|novel> <name> <website> <jsonUrl>` | 저장소 추가(`jsonUrl` 중복이면 무시) |
+| `mgctl rm-repo <jsonUrl>` | 세 저장소 목록 전체에서 해당 `jsonUrl` 제거 |
 | `mgctl search <text> [LIMIT]` | 소스 이름 부분검색(대소문자 무시) |
 | `mgctl verify` | Isar 자체 무결성 검사(`isar_instance_verify`) |
 | `mgctl backup [DEST]` | DB 파일을 백업 복사 |
@@ -22,6 +27,47 @@ Rust 구현이 본체이며, Anthropic의 [Rattle](https://github.com/anthropics
   (예: `~/문서/Mangayomi/databases`).
 - `--backup-dir <DIR>`: 쓰기 전 자동 백업 위치. 기본값 `<DBDIR>/backups`.
 - `--libisar <PATH>` (env `MGCTL_LIBISAR`): 사용할 `libisar.so` 경로.
+
+### add-ext 동작
+
+```
+mgctl add-ext <extension.js> [--name N] [--lang L] [--type manga|anime|novel]
+                             [--base-url U] [--icon-url U] [--nsfw]
+```
+
+- JS 파일 첫 `const mangayomiSources = [{...}]` 객체에서 `name`, `lang`, `baseUrl`, `apiUrl`,
+  `iconUrl`, `typeSource`, `itemType`, `version`, `pkgPath`, `notes`를 관대하게 파싱합니다
+  (작은따옴표/큰따옴표/백틱 문자열, `\n`·`\uXXXX` 이스케이프, 주석 허용, 완전한 JS 파서 아님).
+- CLI 옵션은 파싱값을 덮어씁니다: `--name`, `--lang`(없으면 JS 값, 그래도 없으면 `ko`),
+  `--type`(없으면 JS `itemType` 0/1/2, 그래도 없으면 manga), `--base-url`, `--icon-url`,
+  `--nsfw`(`isNsfw=true`). `--name`도 JS에도 없으면 오류입니다.
+- `id`는 기존 소스에 같은 `name`+`baseUrl`이 있으면 그 id를, 없으면 같은 `name`+`lang`이
+  있으면 그 id를 재사용합니다. 새 id는 `name`+NUL+`baseUrl`의 FNV-1a 32bit 해시를
+  양의 31bit(`& 0x7fffffff`, 0이면 1)로 자른 값이며, 이미 쓰는 id면 1씩 증가시켜 빈 id를 찾습니다.
+- 기록 필드는 Dart `mgdb.dart`/백업 JSON과 동일합니다: `headers:""`, `supportLatest:true`,
+  `isActive:true`, `isAdded:true`, `isManga:(type==manga)`, `itemType:0|1|2`,
+  `sourceCodeLanguage:1`(javascript), `sourceCode:<파일 내용>`, `isLocal:true`,
+  `updatedAt:<현재 ms>`, `appMinVerReq:"0.5.0"`, `isObsolete:false`, `versionLast:<version>`,
+  `sourceCodeUrl:<baseUrl>`, `dateFormat/dateFormatLocale:""`, `apiUrl`, `iconUrl`, `typeSource`,
+  `notes`, `hasCloudflare:false`, `isFullData:false`, `isPinned:false`, `lastUsed:false`,
+  `isNsfw`(`--nsfw`), `additionalParams:""`.
+- 같은 확장을 다시 실행하면 새 행을 만들지 않고 기존 행의 `sourceCode`·`version`·`versionLast`·
+  `updatedAt` 등을 갱신합니다(`updated extension ...` 출력, 중복 0). 새로 넣을 때는
+  `added extension ...`을 출력합니다.
+- 다른 쓰기 명령과 같이 실행 전 자동 백업을 만들고, 앱이 DB를 열고 있으면 거부합니다.
+  실패 시 트랜잭션은 롤백됩니다.
+
+### 삭제·정리·저장소
+
+- `rm-ext <name|id>`: 인자가 정수면 그 id의 소스를 정확히 찾고, 아니면 이름에 대한
+  대소문자 무시 부분일치로 찾습니다. 일치하는 소스를 모두 삭제하고 각 행과 합계를 출력합니다.
+  일치가 없으면 오류(백업만 남음)입니다.
+- `cleanup-lang <json> [lang=ko]`: JSON의 `extensions` 배열 id 중 `isAdded == true`이고
+  `lang`(소문자)이 지정 lang으로 시작하지 않는 소스만 삭제합니다. `deleted N non-<lang> extensions` 출력.
+- `add-repo`: 해당 타입 목록에 `{name, website, jsonUrl, hidden:false}`를 추가합니다.
+  같은 `jsonUrl`이 이미 그 목록에 있으면 추가하지 않고 `already exists: <url>`을 출력합니다.
+- `rm-repo`: manga/anime/novel 세 목록에서 `jsonUrl`이 같은 항목을 모두 제거합니다.
+  `removed N repo entries for <url>` 출력.
 
 ### install 동작
 
@@ -47,7 +93,7 @@ Rust 구현이 본체이며, Anthropic의 [Rattle](https://github.com/anthropics
 
 ```sh
 cargo build --release     # LTO fat, codegen-units=1, strip, panic=abort
-cargo test                # 단위 테스트 11개
+cargo test                # 단위 테스트 17개
 cargo clippy --all-targets -- -D warnings
 ```
 
@@ -83,7 +129,7 @@ Isar 코어(`libisar.so`)의 C ABI를 직접 FFI로 호출합니다. Dart 런타
 
 Rattle 바이너리는 `libisar.so`를 동적으로 링크하므로(`rpath $ORIGIN`) 같은 디렉터리에 `libisar.so`가 있어야 합니다.
 
-### 실측 결과 (같은 DB, 같은 머신, median CPU ms)
+### 실측 결과 (v0.1.0 기준, 같은 DB, 같은 머신, median CPU ms)
 
 | 빌드 | 크기 | status | search | install |
 |---|---:|---:|---:|---:|
@@ -97,12 +143,14 @@ Rattle 바이너리는 `libisar.so`를 동적으로 링크하므로(`rpath $ORIG
 - Rattle baseline은 JSON 문자열 스캔 루프가 최적화되지 않아 3~15배 느립니다.
 - 전체 표와 재현 스크립트는 `docs/verification.md` 참고.
 
-## 릴리스 자산 (v0.1.0)
+## 릴리스 자산 (v0.2.0)
 
-- `mgctl-v0.1.0-x86_64-linux` — Rust release 빌드 (`libisar.so` 내장, 단독 실행)
-- `mgctl-v0.1.0-x86_64-linux-rattle-o3` / `...-rattle-wp` — Rattle 최적화 빌드 (`libisar.so`를 같은 디렉터리에 두고 실행)
+- `mgctl-v0.2.0-x86_64-linux` — Rust release 빌드 (`libisar.so` 내장, 단독 실행)
+- `mgctl-v0.2.0-x86_64-linux-rattle-o3` / `...-rattle-wp` — Rattle 최적화 빌드 (`libisar.so`를 같은 디렉터리에 두고 실행)
 - `libisar.so` — isar community 3.4.1 코어 (Rattle 빌드용, Apache-2.0)
 - `SHA256SUMS` — 체크섬
+
+(v0.1.0 자산은 이전 릴리스에 그대로 남아 있습니다.)
 
 ## 검증 요약
 
@@ -118,6 +166,18 @@ Rattle 바이너리는 `libisar.so`를 동적으로 링크하므로(`rpath $ORIG
   `repos added manga=1 anime=1 novel=1`, 이후 `total=3282 added=382, showNSFW=true, repos 6/2/3`,
   `verify: ok`, Dart 모델 읽기 정상. 적용 전 백업은 ShareDrive `.hermes/backups/mangayomi-db/` 보관.
   (14:52 적용 후 외부 복원으로 되돌아가 14:56 다시 적용·검증함 — `docs/verification.md` §4)
+- v0.2.0 DB 사본(`total=2942 added=42, repos 5/1/2`)에서 `add-ext extensions/ko/Toonkor.js` →
+  `updated extension 77100001 | 툰코 (Toonkor) | ko | manga | v1.0.0`, `total=2942 added=42` 유지(중복 0).
+  재실행도 `updated` + 동일 개수. 새 JS → `added extension 2113418490`, 재실행 → `updated`·개수 유지,
+  버전 수정 → `updated ... v1.0.0`, 같은 name+lang·다른 baseUrl → 같은 id 재사용.
+- `rm-ext`(id/이름 부분일치), `cleanup-lang`(통제 1건, 다국어 4건), `add-repo`/중복/`rm-repo`,
+  기존 `status`/`nsfw`/`repos`/`install`/`search`/`verify`/`backup` 회귀 모두 사본에서 확인.
+- v0.2.0 Rattle `-O3`·`--whole-program` 빌드도 같은 시나리오에서 Rust와 출력·상태 패리티.
+  Rattle이 쓴 소스를 Dart 모델로 읽어 필드 일치 확인.
+- v0.2.0 실DB(앱 종료 확인, 15:21 KST; 외부 정리 후 `total=2934 added=34, repos 5/1/2`)에
+  `add-ext extensions/ko/Toonkor.js` → `updated extension 77100001 | 툰코 (Toonkor) | ko | manga | v1.0.0`,
+  적용 후 `total=2934 added=34`, `verify: ok`. 적용 전 백업은
+  `~/ShareDrive/Hermes/.hermes/backups/mangayomi-db/mangayomiDb-1798179684807.isar`.
 
 ## 사용 예
 
@@ -130,6 +190,19 @@ mgctl --dir "$HOME/문서/Mangayomi/databases" nsfw on
 
 # 확장 342개 + 저장소 3개 병합 (앱 종료 후)
 mgctl --dir "$HOME/문서/Mangayomi/databases" install mangayomi_forked_merge.json
+
+# 로컬 확장 등록/갱신 (멱등)
+mgctl --dir "$HOME/문서/Mangayomi/databases" add-ext Toonkor.js
+mgctl --dir "$HOME/문서/Mangayomi/databases" add-ext my-ext.js --type anime --lang ja --nsfw
+
+# 소스 삭제 / 언어 정리
+mgctl --dir "$HOME/문서/Mangayomi/databases" rm-ext "툰코 (Toonkor)"
+mgctl --dir "$HOME/문서/Mangayomi/databases" rm-ext 77100001
+mgctl --dir "$HOME/문서/Mangayomi/databases" cleanup-lang merge.json ko
+
+# 저장소 추가/제거
+mgctl --dir "$HOME/문서/Mangayomi/databases" add-repo manga "My Repo" https://example.com https://example.com/index.min.json
+mgctl --dir "$HOME/문서/Mangayomi/databases" rm-repo https://example.com/index.min.json
 
 # 검색
 mgctl --dir "$HOME/문서/Mangayomi/databases" search naver
@@ -146,12 +219,20 @@ mgctl --dir "$HOME/문서/Mangayomi/databases" search naver
 `mgctl` is a direct-Isar CLI for the Mangayomi Glitch Linux app. It opens `mangayomiDb.isar`
 through the isar-community core C ABI (`libisar.so`) without Dart or UI automation.
 
-Commands: `status`, `nsfw on|off`, `repos`, `install <backup.json>`, `search <text>`,
-`verify`, `backup [dest]`; global options `--dir`, `--backup-dir`, `--libisar`.
+Commands: `status`, `nsfw on|off`, `repos`, `install <backup.json>`, `add-ext <file.js>`,
+`rm-ext <name|id>`, `cleanup-lang <json> [lang]`, `add-repo <type> <name> <website> <jsonUrl>`,
+`rm-repo <jsonUrl>`, `search <text>`, `verify`, `backup [dest]`; global options `--dir`,
+`--backup-dir`, `--libisar`.
 
 Writes are guarded by an automatic DB backup, an open-file lock check
 (`/proc/<pid>/fd`), and a single Isar write transaction. `install` merges `extensions` and
 `extension_repositories` idempotently (skipping `isAdded=true` ids and duplicate repo URLs).
+`add-ext` parses the first `mangayomiSources` JS object (leniently), reuses an existing id for
+the same name+baseUrl or name+lang (else FNV-1a 32-bit of name, NUL, baseUrl masked to 31 bits),
+and imports/updates one local JavaScript source idempotently. `rm-ext` deletes by exact id or
+case-insensitive name substring; `cleanup-lang` deletes added sources listed in a backup JSON
+whose lang does not start with the kept language; `add-repo`/`rm-repo` merge/remove settings
+repository entries by `jsonUrl`.
 
 A Rattle port lives in `rattle/`; build it with `./rattle/build.sh o3` (see `rattle/README.md`).
 Benchmarks: Rust release 51ms/50ms/83ms (status/search/install CPU median) vs Rattle `-O3`

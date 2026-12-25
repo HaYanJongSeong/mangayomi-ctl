@@ -172,3 +172,174 @@ verify: ok
 
 재적용 후 사본을 Dart 모델로 다시 읽어 `Anikiga` 소스와 설정 6/2/3을 확인했고,
 20초 뒤에도 상태가 유지됨을 확인했습니다.
+
+## 5. v0.2.0 확장/저장소 관리 명령 검증 (2026-12-25)
+
+추가 명령: `add-ext`, `rm-ext`, `cleanup-lang`, `add-repo`, `rm-repo` (Rust + Rattle 구현 동일).
+단위 테스트 17개(`cargo test`), `cargo clippy --all-targets -- -D warnings` 통과.
+
+### 5.1 DB 사본 검증 (Rust release)
+
+기준 사본: 실제 DB의 바이트 사본 `total=2942 added=42, showNSFW=true, repos 5/1/2`.
+`extensions/ko/Toonkor.js`(7,411 B, `const mangayomiSources` 1개)로 재적용:
+
+```
+$ mgctl --dir COPY --backup-dir B add-ext extensions/ko/Toonkor.js
+backup: B/mangayomiDb-1798179393881.isar
+updated extension 77100001 | 툰코 (Toonkor) | ko | manga | v1.0.0
+$ mgctl --dir COPY status
+sources: total=2942 added=42
+settings: id=227 showNSFW=true
+repos: manga=5 anime=1 novel=2
+$ mgctl --dir COPY --backup-dir B add-ext extensions/ko/Toonkor.js   # 재실행
+updated extension 77100001 | 툰코 (Toonkor) | ko | manga | v1.0.0
+# status: total=2942 added=42 (중복 0)
+$ mgctl --dir COPY verify
+verify: ok
+```
+
+새 확장 추가/갱신 (`test-ext.js`: name `테스트 확장 (Test)`, lang ja, baseUrl https://test.example, itemType 0):
+
+```
+$ mgctl --dir COPY --backup-dir B add-ext test-ext.js --type anime
+added extension 2113418490 | 테스트 확장 (Test) | ja | anime | v0.9.0
+# status: total=2943 added=43
+$ mgctl --dir COPY --backup-dir B add-ext test-ext.js --type anime
+updated extension 2113418490 | 테스트 확장 (Test) | ja | anime | v0.9.0   # total=2943 added=43
+# version을 0.9.0 -> 1.0.0으로 고친 뒤
+$ mgctl --dir COPY --backup-dir B add-ext test-ext.js --type anime
+updated extension 2113418490 | 테스트 확장 (Test) | ja | anime | v1.0.0
+# name+lang 같고 baseUrl만 다른 경우(--base-url https://other.example)도 같은 id 재사용
+updated extension 2113418490 | 테스트 확장 (Test) | ja | anime | v1.0.0
+# --name "다른 테스트" --lang ko --base-url https://third.example --icon-url ... --nsfw
+added extension 939369674 | 다른 테스트 | ko | manga | v1.0.0
+# status: total=2944 added=44
+```
+
+`rm-ext`:
+
+```
+$ mgctl --dir COPY --backup-dir B rm-ext 2113418490
+removed source 2113418490 | 테스트 확장 (Test) | added=true
+removed 1 source(s)
+$ mgctl --dir COPY --backup-dir B rm-ext "다른 테스트"
+removed source 939369674 | 다른 테스트 | added=true
+removed 1 source(s)
+# status: total=2942 added=42
+$ mgctl --dir COPY --backup-dir B rm-ext "존재하지않는확장"
+mgctl: rm-ext failed and was rolled back; backup kept at B/...isar: no source matched `존재하지않는확장`  (exit 1)
+```
+
+`cleanup-lang` 통제(ko 77100001 + ja 2113418490을 담은 JSON):
+
+```
+$ mgctl --dir COPY2 --backup-dir B add-ext test-ext.js --type anime
+added extension 2113418490 | 테스트 확장 (Test) | ja | anime | v1.0.0    # total=2943 added=43
+$ mgctl --dir COPY2 --backup-dir B cleanup-lang cleanup.json
+deleted 1 non-ko extensions
+$ mgctl --dir COPY2 status
+sources: total=2942 added=42
+$ mgctl --dir COPY2 search 툰코
+77100001 | 툰코 (Toonkor) | ko | v1.0.0 | added=true | manga
+$ mgctl --dir COPY2 verify
+verify: ok
+```
+
+다국어 4건(en/ja added 4개 id + ko Toonkor) JSON:
+
+```
+$ mgctl --dir COPY --backup-dir B cleanup-lang cleanup2.json
+deleted 4 non-ko extensions
+$ mgctl --dir COPY status
+sources: total=2938 added=38
+$ mgctl --dir COPY verify
+verify: ok
+```
+
+`add-repo`/`rm-repo`:
+
+```
+$ mgctl --dir COPY --backup-dir B add-repo manga "Test Repo" https://example.com https://example.com/index.min.json
+added repo [manga] Test Repo -> https://example.com/index.min.json
+# repos: manga=6 anime=1 novel=2
+$ mgctl --dir COPY --backup-dir B add-repo manga "Test Repo" https://example.com https://example.com/index.min.json
+already exists: https://example.com/index.min.json               # repos: manga=6
+$ mgctl --dir COPY --backup-dir B add-repo anime "Test Repo" https://example.com https://example.com/index.min.json
+added repo [anime] Test Repo -> https://example.com/index.min.json  # repos: manga=6 anime=2 novel=2
+$ mgctl --dir COPY --backup-dir B rm-repo https://example.com/index.min.json
+removed 2 repo entries for https://example.com/index.min.json
+# repos: manga=5 anime=1 novel=2
+$ mgctl --dir COPY --backup-dir B rm-repo https://example.com/index.min.json
+removed 0 repo entries for https://example.com/index.min.json
+$ mgctl --dir COPY verify
+verify: ok
+```
+
+기존 명령 회귀(새 사본):
+
+```
+$ mgctl --dir REG --backup-dir B nsfw off   -> showNSFW: true -> false
+$ mgctl --dir REG --backup-dir B nsfw on    -> showNSFW: false -> true
+$ mgctl --dir REG --backup-dir B install mangayomi_forked_merge.json
+installed 341 extensions (requested 342, already added 1, duplicate ids 0)
+repos added: manga=1 anime=1 novel=1 ; repos total: manga=6 anime=2 novel=3
+# status: total=3283 added=383
+# 재실행: installed 0 extensions (requested 342, already added 342, duplicate ids 0), repos added 0
+$ mgctl --dir REG search naver  # 정상, verify: ok, backup: 정상
+```
+
+락 가드: `mangayomi-holder` comm으로 사본 DB를 연 프로세스가 있는 동안 `add-ext`가
+`database ... is open by <pid>(mangayomi-holde) — close Mangayomi first`로 거부됨(exit 1).
+존재하지 않는 파일/헤더 없는 JS도 오류로 롤백(백업 경로 표시).
+
+Dart 모델 교차 확인(사본, `isar_community 3.4.1` + 앱 `Source` 모델):
+
+```
+source 2113418490: name=테스트 확장 (Test) lang=ja ver=1.0.0 added=true active=true local=true
+  nsfw=true manga=false itemType=ItemType.anime scl=SourceCodeLanguage.javascript supportLatest=true
+  appMin=0.5.0 obsolete=false verLast=1.0.0 headers="" codeLen=359 updatedAt=1798179481097
+  notes=테스트용 baseUrl=https://test.example icon=https://test.example/icon.png
+  sourceCodeUrl=https://test.example typeSource=single
+source 77100001 (Toonkor add-ext 후): notes=mango59 웹툰 목록 기반 자동 생성, codeLen=7367, updatedAt=1798179394191
+```
+
+### 5.2 Rattle 빌드 패리티
+
+`rattle/build.sh o3 mgctl_o3` / `wp mgctl_wp` 빌드 성공, `--version`은 `mgctl 0.2.0`.
+사본에서 같은 시나리오 실행 결과가 Rust와 동일:
+
+- `add-ext Toonkor.js` → `updated extension 77100001 | 툰코 (Toonkor) | ko | manga | v1.0.0`, 총계 유지
+- 새 확장 → 같은 해시 id `2113418490`으로 `added`/재실행 `updated`, `--type anime` 반영
+- `rm-ext 2113418490` → `removed 1 source(s)`; `add-repo`/중복 `already exists`/`rm-repo` 2건 제거
+- 통제 `cleanup-lang` → `deleted 1 non-ko extensions`, `verify: ok`
+- Rattle이 쓴 확장을 Dart 모델로 읽음: 필드 일치(단, `updatedAt`은 `...000` 초 단위×1000)
+
+### 5.3 실제 DB 적용 (15:21 KST)
+
+앱 프로세스 없음 확인 후, 기존 백업 디렉터리로 자동 백업하며 적용:
+
+```
+$ mgctl --dir /home/Miriam/문서/Mangayomi/databases status     # 전 (15:21; 외부 정리 후 상태)
+sources: total=2934 added=34
+settings: id=227 showNSFW=true
+repos: manga=5 anime=1 novel=2
+
+$ mgctl --dir /home/Miriam/문서/Mangayomi/databases \
+    --backup-dir ~/ShareDrive/Hermes/.hermes/backups/mangayomi-db add-ext extensions/ko/Toonkor.js
+backup: .../mangayomiDb-1798179684807.isar
+updated extension 77100001 | 툰코 (Toonkor) | ko | manga | v1.0.0
+
+$ mgctl --dir ... status
+sources: total=2934 added=34
+settings: id=227 showNSFW=true
+repos: manga=5 anime=1 novel=2
+$ mgctl --dir ... search 툰코
+77100001 | 툰코 (Toonkor) | ko | v1.0.0 | added=true | manga
+$ mgctl --dir ... verify
+verify: ok
+```
+
+참고: 세션 초(15:05 경) 실제 DB는 `total=2942 added=42`였으나, 15:18:35 외부 작업으로
+`2934/34`로 바뀌어 있었음(앱 프로세스는 없었음). 위 적용은 그 시점의 실제 상태 기준이며
+`add-ext`가 id 77100001을 재사용해 중복을 만들지 않았음(적용 전후 counts 동일).
+적용 전 백업: `~/ShareDrive/Hermes/.hermes/backups/mangayomi-db/mangayomiDb-1798179684807.isar` (5,242,880 B).

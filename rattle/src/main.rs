@@ -3,6 +3,7 @@
 mod backup;
 mod cmds;
 mod db;
+mod ext;
 mod ffi;
 mod json;
 mod obj;
@@ -15,7 +16,7 @@ use std::process;
 
 use crate::db::Db;
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.2.0";
 
 const USAGE: &str = "mgctl — Direct-Database CLI for Mangayomi Glitch (Rattle build)
 
@@ -26,6 +27,13 @@ Commands:
   nsfw <on|off>          Set settings.showNSFW
   repos                  List configured extension repositories
   install <BACKUP_JSON>  Merge extensions and repositories from a backup JSON
+  add-ext <FILE.js> [--name N] [--lang L] [--type manga|anime|novel] [--base-url U] [--icon-url U] [--nsfw]
+                         Register a local extension from a JS file
+  rm-ext <NAME|ID>       Delete a source by name substring or exact id
+  cleanup-lang <JSON> [LANG]  Delete added extensions in JSON whose lang is not LANG (default ko)
+  add-repo <manga|anime|novel> <NAME> <WEBSITE> <JSON_URL>
+                         Add an extension repository to settings
+  rm-repo <JSON_URL>     Remove repository entries by jsonUrl
   search <TEXT> [LIMIT]  Search sources by name
   verify                 Run isar database verification
   backup [DEST]          Copy the database file to a backup
@@ -113,7 +121,10 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let write_op = command.as_str() == "nsfw" || command.as_str() == "install";
+    let write_op = command.as_str() == "nsfw" || command.as_str() == "install"
+        || command.as_str() == "add-ext" || command.as_str() == "rm-ext"
+        || command.as_str() == "cleanup-lang" || command.as_str() == "add-repo"
+        || command.as_str() == "rm-repo";
     let mut backup_path = String::new();
     if write_op {
         backup_path = backup::backup_db(dir.as_str(), backup_dir.as_str())?;
@@ -160,9 +171,96 @@ fn run() -> Result<(), String> {
         let report = cmds::install(&db, rest[0].as_str())?;
         cmds::print_install(&report, backup_path.as_str());
         Ok(())
+    } else if command.as_str() == "add-ext" {
+        let ext_args = parse_add_ext_args(&rest)?;
+        ext::add_ext(&db, &ext_args)
+    } else if command.as_str() == "rm-ext" {
+        if rest.len() < 1 {
+            return Err(String::from("usage: mgctl rm-ext <name|id>"));
+        }
+        ext::rm_ext(&db, rest[0].as_str())
+    } else if command.as_str() == "cleanup-lang" {
+        if rest.len() < 1 {
+            return Err(String::from("usage: mgctl cleanup-lang <backup.json> [keepLang]"));
+        }
+        let keep = if rest.len() >= 2 { rest[1].as_str() } else { "ko" };
+        ext::cleanup_lang(&db, rest[0].as_str(), keep)
+    } else if command.as_str() == "add-repo" {
+        if rest.len() < 4 {
+            return Err(String::from(
+                "usage: mgctl add-repo <manga|anime|novel> <name> <website> <jsonUrl>",
+            ));
+        }
+        cmds::add_repo(&db, rest[0].as_str(), rest[1].as_str(), rest[2].as_str(), rest[3].as_str())
+    } else if command.as_str() == "rm-repo" {
+        if rest.len() < 1 {
+            return Err(String::from("usage: mgctl rm-repo <jsonUrl>"));
+        }
+        cmds::rm_repo(&db, rest[0].as_str())
     } else {
         Err(format!("unknown command `{}`\n{}", command, USAGE))
     }
+}
+
+fn parse_add_ext_args(rest: &Vec<String>) -> Result<ext::AddExtArgs, String> {
+    let mut args = ext::AddExtArgs {
+        file: String::new(),
+        name: String::new(),
+        lang: String::new(),
+        kind: -1,
+        base_url: String::new(),
+        icon_url: String::new(),
+        nsfw: false,
+    };
+    let mut i: usize = 0;
+    while i < rest.len() {
+        let tok = rest[i].as_str();
+        if tok == "--name" || tok == "--lang" || tok == "--type" || tok == "--base-url" || tok == "--icon-url" {
+            if i + 1 >= rest.len() {
+                return Err(format!("{} needs a value", tok));
+            }
+            let val = rest[i + 1].as_str();
+            if tok == "--name" {
+                args.name = val.to_string();
+            } else if tok == "--lang" {
+                args.lang = val.to_string();
+            } else if tok == "--type" {
+                if val == "manga" {
+                    args.kind = 0;
+                } else if val == "anime" {
+                    args.kind = 1;
+                } else if val == "novel" {
+                    args.kind = 2;
+                } else {
+                    return Err(format!("unknown --type `{}` (use manga|anime|novel)", val));
+                }
+            } else if tok == "--base-url" {
+                args.base_url = val.to_string();
+            } else {
+                args.icon_url = val.to_string();
+            }
+            i += 2;
+            continue;
+        }
+        if tok == "--nsfw" {
+            args.nsfw = true;
+            i += 1;
+            continue;
+        }
+        if tok.starts_with("--") {
+            return Err(format!("unknown option `{}`", tok));
+        }
+        if args.file.len() == 0 {
+            args.file = tok.to_string();
+        }
+        i += 1;
+    }
+    if args.file.len() == 0 {
+        return Err(String::from(
+            "usage: mgctl add-ext <file.js> [--name N] [--lang L] [--type manga|anime|novel] [--base-url U] [--icon-url U] [--nsfw]",
+        ));
+    }
+    Ok(args)
 }
 
 fn copy_db_to(dir: &str, dest: &str) -> Result<(), String> {

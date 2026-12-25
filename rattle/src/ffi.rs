@@ -65,5 +65,12 @@ unsafe extern "C" {
         json: *mut u8,
         len: u32,
     ) -> i64;
+    pub fn isar_delete_all(
+        collection: *mut u8,
+        txn: *mut u8,
+        ids: *const i64,
+        ids_length: u32,
+        count: *mut u32,
+    ) -> i64;
     pub fn time(t: *mut i64) -> i64;
 }

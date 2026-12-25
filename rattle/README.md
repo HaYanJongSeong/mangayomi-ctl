@@ -9,6 +9,9 @@ add-ext/rm-ext/cleanup-lang/add-repo/rm-repo)을
 Rattle Rust 다이얼렉트로 다시 쓴 것이며, 외부 크레이트(clap/serde_json 등) 없이 표준 라이브러리와
 `libisar.so` C FFI만 사용합니다.
 
+모든 쓰기 명령은 Rust 빌드와 동일하게 `<db_dir>/.mgctl.lock` `flock` 직렬화, DB 열기 실패 시 1회 재시도,
+백업 파일명 `<millis>-<pid>`를 적용하고, `add-ext`는 비-local 기존 행을 `--force` 없이 거부합니다.
+
 ## 파일 구성
 
 | 파일 | 역할 |

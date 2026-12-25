@@ -72,6 +72,7 @@ mod tests {
         let info = SchemaInfo::load().unwrap();
         assert_eq!(info.sources_property_count(), 37);
         assert_eq!(info.source_prop("isAdded").unwrap(), 11);
+        assert_eq!(info.source_prop("isLocal").unwrap(), 13);
         assert_eq!(info.source_prop("itemType").unwrap(), 19);
         assert_eq!(info.source_prop("lang").unwrap(), 20);
         assert_eq!(info.source_prop("name").unwrap(), 22);

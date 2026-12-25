@@ -343,3 +343,39 @@ verify: ok
 `2934/34`로 바뀌어 있었음(앱 프로세스는 없었음). 위 적용은 그 시점의 실제 상태 기준이며
 `add-ext`가 id 77100001을 재사용해 중복을 만들지 않았음(적용 전후 counts 동일).
 적용 전 백업: `~/ShareDrive/Hermes/.hermes/backups/mangayomi-db/mangayomiDb-1798179684807.isar` (5,242,880 B).
+
+## 6. v0.2.1 P0/P1 수정 검증 (2026-12-25)
+
+### 6.1 단위 테스트·정적 검사
+
+- `cargo test` → 18 passed (기존 17 + `guard_refuses_non_local_without_force`, schema `isLocal=13` 단언)
+- `cargo clippy --all-targets -- -D warnings` 통과, `cargo fmt --check` 통과
+- `cargo build --release` → `mgctl 0.2.1`
+- Rattle `./rattle/build.sh o3 mgctl_o3` / `wp mgctl_wp` → 둘 다 `mgctl 0.2.1`
+
+### 6.2 P0-2 add-ext 덮어쓰기 가드 (DB 사본)
+
+사본: `scratch/collab/p0fix-test/db` (작업 시점 실DB 스냅샷 `total=2951 added=51`, 실DB 무변경).
+
+- 공식 행 대상(`name=MangaDex, lang=hr, baseUrl=https://mangadex.org`) `--force` 없이:
+  `refusing to overwrite non-local source 21739152 \`MangaDex\` (hr): isLocal=false; pass --force to override an official/repository source`
+  → exit 1, `sources: total=2951 added=51` 유지.
+- 로컬 행 대상 `extensions/ko/Toonkor.js` → `updated extension 77100001 | 툰코 (Toonkor) | ko | manga | v1.0.0` (무옵션 갱신 정상)
+- 공식 행 대상 + `--force` → `updated extension 21739152 | MangaDex | hr | manga | v9.9.9` (명시 시에만 허용)
+- Rattle `mgctl_o3`/`mgctl_wp`도 같은 사본 시나리오에서 동일 거부 메시지·exit 1·로컬 갱신 확인.
+
+### 6.3 P1 flock 직렬화·pid 백업
+
+- 사본(`db2`, `added=51`)에서 서로 다른 로컬 확장 `Test ParA`/`Test ParB`를 동시에 `add-ext`
+  (공통 `--backup-dir backups2`) → 둘 다 rc=0, `added extension 1510630458`/`188966764`,
+  최종 `total=2953 added=53`. `MdbxError (17): File exists` 없음.
+- 백업 파일명 `mangayomiDb-1798181646740-2185335.isar`, `mangayomiDb-1798181646818-2185336.isar` (millis-pid).
+- `<db_dir>/.mgctl.lock` 생성 확인. DB 열기 실패 시 400ms 후 1회 재시도 코드 추가(강제 오류 시나리오는 코드 검토).
+
+### 6.4 scripts/probe.py
+
+- 로컬 HTTP 픽스처(`title`/`meta generator`/`form action`/`input name`/`script src`/`.m3u8`/inline `/api/...`)
+  → `status=200`, `title="SPA Fixture &amp; Test"`, `gen="FixtureGen 1.0"`, `forms=["/search"]`,
+  `inputs=["q"]`, `scripts=["/assets/app.js"]`, `m3u8=true`, `api=["/api/bootstrap?v=1"]`.
+- `live.json` 앞 3건 실프로브 → `3HENTAI` 200(HTML 저장), `AsmHentai` 오류 기록 후 계속, `DLsite` 200.
+- 스킬 `mangayomi-ctl`의 v0.3.0 `probe`/`ext-new` 명령 표기 제거, `mango-site-extension`은 host 기준 중복 규칙으로 갱신.

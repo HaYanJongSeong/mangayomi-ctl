@@ -16,7 +16,7 @@ use std::process;
 
 use crate::db::Db;
 
-const VERSION: &str = "0.2.0";
+const VERSION: &str = "0.2.1";
 
 const USAGE: &str = "mgctl — Direct-Database CLI for Mangayomi Glitch (Rattle build)
 
@@ -27,7 +27,7 @@ Commands:
   nsfw <on|off>          Set settings.showNSFW
   repos                  List configured extension repositories
   install <BACKUP_JSON>  Merge extensions and repositories from a backup JSON
-  add-ext <FILE.js> [--name N] [--lang L] [--type manga|anime|novel] [--base-url U] [--icon-url U] [--nsfw]
+  add-ext <FILE.js> [--name N] [--lang L] [--type manga|anime|novel] [--base-url U] [--icon-url U] [--nsfw] [--force]
                          Register a local extension from a JS file
   rm-ext <NAME|ID>       Delete a source by name substring or exact id
   cleanup-lang <JSON> [LANG]  Delete added extensions in JSON whose lang is not LANG (default ko)
@@ -108,6 +108,15 @@ fn run() -> Result<(), String> {
         Some(d) => d,
         None => format!("{}/backups", dir),
     };
+    let write_op = command.as_str() == "nsfw" || command.as_str() == "install"
+        || command.as_str() == "add-ext" || command.as_str() == "rm-ext"
+        || command.as_str() == "cleanup-lang" || command.as_str() == "add-repo"
+        || command.as_str() == "rm-repo";
+    let _lock_fd: i32 = if write_op {
+        backup::lock_db(dir.as_str())?
+    } else {
+        -1
+    };
     backup::ensure_db_free(dir.as_str())?;
 
     if command.as_str() == "backup" {
@@ -121,17 +130,26 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let write_op = command.as_str() == "nsfw" || command.as_str() == "install"
-        || command.as_str() == "add-ext" || command.as_str() == "rm-ext"
-        || command.as_str() == "cleanup-lang" || command.as_str() == "add-repo"
-        || command.as_str() == "rm-repo";
     let mut backup_path = String::new();
     if write_op {
         backup_path = backup::backup_db(dir.as_str(), backup_dir.as_str())?;
         println!("backup: {}", backup_path);
     }
 
-    let db = Db::open(dir.as_str())?;
+    let db = match Db::open(dir.as_str()) {
+        Ok(db) => db,
+        Err(first) => {
+            if write_op {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                match Db::open(dir.as_str()) {
+                    Ok(db) => db,
+                    Err(second) => return Err(format!("{}; after retry: {}", first, second)),
+                }
+            } else {
+                return Err(first);
+            }
+        }
+    };
     if command.as_str() == "status" {
         cmds::status(&db)
     } else if command.as_str() == "nsfw" {
@@ -211,6 +229,7 @@ fn parse_add_ext_args(rest: &Vec<String>) -> Result<ext::AddExtArgs, String> {
         base_url: String::new(),
         icon_url: String::new(),
         nsfw: false,
+        force: false,
     };
     let mut i: usize = 0;
     while i < rest.len() {
@@ -247,6 +266,11 @@ fn parse_add_ext_args(rest: &Vec<String>) -> Result<ext::AddExtArgs, String> {
             i += 1;
             continue;
         }
+        if tok == "--force" {
+            args.force = true;
+            i += 1;
+            continue;
+        }
         if tok.starts_with("--") {
             return Err(format!("unknown option `{}`", tok));
         }
@@ -257,7 +281,7 @@ fn parse_add_ext_args(rest: &Vec<String>) -> Result<ext::AddExtArgs, String> {
     }
     if args.file.len() == 0 {
         return Err(String::from(
-            "usage: mgctl add-ext <file.js> [--name N] [--lang L] [--type manga|anime|novel] [--base-url U] [--icon-url U] [--nsfw]",
+            "usage: mgctl add-ext <file.js> [--name N] [--lang L] [--type manga|anime|novel] [--base-url U] [--icon-url U] [--nsfw] [--force]",
         ));
     }
     Ok(args)

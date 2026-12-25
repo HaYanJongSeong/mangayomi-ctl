@@ -1,6 +1,7 @@
 //! Database file backup and lock detection.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,6 +9,55 @@ use anyhow::{Context, Result, bail};
 
 /// Name of the isar database file inside the DB directory.
 pub const DB_FILE: &str = "mangayomiDb.isar";
+
+const LOCK_EX: i32 = 2;
+const LOCK_UN: i32 = 8;
+
+unsafe extern "C" {
+    fn flock(fd: i32, operation: i32) -> i32;
+}
+
+/// Holds an exclusive advisory lock on `<db_dir>/.mgctl.lock`.
+///
+/// Every write command takes this lock before checking/backing up/opening the
+/// DB, so parallel `mgctl` processes serialize instead of racing on the same
+/// ms backup name or hitting `MdbxError (17): File exists`.
+pub struct DbLock {
+    file: fs::File,
+}
+
+/// Acquires the per-DB exclusive lock, blocking until it is free.
+pub fn lock_db(db_dir: &Path) -> Result<DbLock> {
+    fs::create_dir_all(db_dir)
+        .with_context(|| format!("cannot create db dir {}", db_dir.display()))?;
+    let path = db_dir.join(".mgctl.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .with_context(|| format!("cannot open lock file {}", path.display()))?;
+    // SAFETY: `file` owns a valid descriptor for the duration of the call and
+    // `flock` only takes an advisory lock without touching memory.
+    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+    if rc != 0 {
+        bail!(
+            "cannot lock {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(DbLock { file })
+}
+
+impl Drop for DbLock {
+    fn drop(&mut self) {
+        // SAFETY: the descriptor is still owned by `self.file`; LOCK_UN releases
+        // the advisory lock held by this process.
+        let _ = unsafe { flock(self.file.as_raw_fd(), LOCK_UN) };
+    }
+}
 
 /// Copies the isar database file into `backup_dir` and returns the new path.
 pub fn backup_db(db_dir: &Path, backup_dir: &Path) -> Result<PathBuf> {
@@ -20,7 +70,7 @@ pub fn backup_db(db_dir: &Path, backup_dir: &Path) -> Result<PathBuf> {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let dest = backup_dir.join(format!("mangayomiDb-{millis}.isar"));
+    let dest = backup_dir.join(format!("mangayomiDb-{millis}-{}.isar", std::process::id()));
     fs::copy(&src, &dest)
         .with_context(|| format!("cannot copy {} to {}", src.display(), dest.display()))?;
     Ok(dest)

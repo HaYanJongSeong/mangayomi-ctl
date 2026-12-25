@@ -38,6 +38,7 @@ pub struct AddExtOptions {
     pub base_url: Option<String>,
     pub icon_url: Option<String>,
     pub nsfw: bool,
+    pub force: bool,
 }
 
 struct SourceRecord {
@@ -61,6 +62,7 @@ struct SourceProps {
     lang: usize,
     base_url: usize,
     is_added: usize,
+    is_local: usize,
 }
 
 impl SourceProps {
@@ -70,6 +72,7 @@ impl SourceProps {
             lang: db.schema.source_prop("lang")?,
             base_url: db.schema.source_prop("baseUrl")?,
             is_added: db.schema.source_prop("isAdded")?,
+            is_local: db.schema.source_prop("isLocal")?,
         })
     }
 }
@@ -465,6 +468,23 @@ fn source_json(record: &SourceRecord) -> Value {
     })
 }
 
+/// Refuses to overwrite a non-local (official/repository) source unless forced.
+fn guard_non_local(
+    existing: Option<(i64, bool)>,
+    force: bool,
+    name: &str,
+    lang: &str,
+) -> Result<()> {
+    if let Some((id, false)) = existing {
+        if !force {
+            bail!(
+                "refusing to overwrite non-local source {id} `{name}` ({lang}): isLocal=false; pass --force to override an official/repository source"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Registers or updates a local JavaScript extension from `file`.
 pub fn add_ext(db: &Db, file: &Path, options: &AddExtOptions) -> Result<()> {
     let text = fs::read_to_string(file)
@@ -512,8 +532,8 @@ pub fn add_ext(db: &Db, file: &Path, options: &AddExtOptions) -> Result<()> {
     let rows = db.find_all(&txn, &db.sources)?;
     let offsets = db.sources.offsets();
     let mut taken = HashSet::new();
-    let mut by_base: Option<i64> = None;
-    let mut by_lang: Option<i64> = None;
+    let mut by_base: Option<(i64, bool)> = None;
+    let mut by_lang: Option<(i64, bool)> = None;
     for (row_id, bytes) in &rows {
         taken.insert(*row_id);
         let object = Obj::new(bytes);
@@ -525,16 +545,18 @@ pub fn add_ext(db: &Db, file: &Path, options: &AddExtOptions) -> Result<()> {
         }
         let existing_base = object.string(offsets, props.base_url).unwrap_or_default();
         let existing_lang = object.string(offsets, props.lang).unwrap_or_default();
+        let is_local = object.bool(offsets, props.is_local) == Some(true);
         if by_base.is_none() && existing_base == base_url {
-            by_base = Some(*row_id);
+            by_base = Some((*row_id, is_local));
         }
         if by_lang.is_none() && existing_lang == lang {
-            by_lang = Some(*row_id);
+            by_lang = Some((*row_id, is_local));
         }
     }
     let existing = by_base.or(by_lang);
+    guard_non_local(existing, options.force, &name, &lang)?;
     let updated = existing.is_some();
-    let id = existing.unwrap_or_else(|| fresh_id(&name, &base_url, &taken));
+    let id = existing.map_or_else(|| fresh_id(&name, &base_url, &taken), |(row_id, _)| row_id);
 
     let record = SourceRecord {
         id,
@@ -657,7 +679,7 @@ fn extension_ids(payload: &Value) -> Result<HashSet<i64>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ParsedExtension, SourceRecord, extension_ids, hash_source_id, parse_js,
+        ParsedExtension, SourceRecord, extension_ids, guard_non_local, hash_source_id, parse_js,
         parse_source_object, source_json,
     };
     use crate::Kind;
@@ -765,6 +787,16 @@ class DefaultExtension extends MProvider {}
         assert_eq!(value["sourceCodeUrl"], "https://example.net");
         assert_eq!(value["updatedAt"], 123);
         assert_eq!(value["sourceCode"], "code");
+    }
+
+    #[test]
+    fn guard_refuses_non_local_without_force() {
+        assert!(guard_non_local(None, false, "X", "ko").is_ok());
+        assert!(guard_non_local(Some((7, true)), false, "X", "ko").is_ok());
+        let err = guard_non_local(Some((9, false)), false, "MangaDex", "hr").unwrap_err();
+        assert!(err.to_string().contains("isLocal=false"));
+        assert!(err.to_string().contains("--force"));
+        assert!(guard_non_local(Some((9, false)), true, "MangaDex", "hr").is_ok());
     }
 
     #[test]

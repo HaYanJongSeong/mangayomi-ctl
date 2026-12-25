@@ -73,4 +73,6 @@ unsafe extern "C" {
         count: *mut u32,
     ) -> i64;
     pub fn time(t: *mut i64) -> i64;
+    pub fn creat(path: *const u8, mode: u32) -> i32;
+    pub fn flock(fd: i32, operation: i32) -> i32;
 }

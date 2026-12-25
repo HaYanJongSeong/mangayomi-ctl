@@ -32,7 +32,7 @@ Rust 구현이 본체이며, Anthropic의 [Rattle](https://github.com/anthropics
 
 ```
 mgctl add-ext <extension.js> [--name N] [--lang L] [--type manga|anime|novel]
-                             [--base-url U] [--icon-url U] [--nsfw]
+                             [--base-url U] [--icon-url U] [--nsfw] [--force]
 ```
 
 - JS 파일 첫 `const mangayomiSources = [{...}]` 객체에서 `name`, `lang`, `baseUrl`, `apiUrl`,
@@ -44,6 +44,10 @@ mgctl add-ext <extension.js> [--name N] [--lang L] [--type manga|anime|novel]
 - `id`는 기존 소스에 같은 `name`+`baseUrl`이 있으면 그 id를, 없으면 같은 `name`+`lang`이
   있으면 그 id를 재사용합니다. 새 id는 `name`+NUL+`baseUrl`의 FNV-1a 32bit 해시를
   양의 31bit(`& 0x7fffffff`, 0이면 1)로 자른 값이며, 이미 쓰는 id면 1씩 증가시켜 빈 id를 찾습니다.
+- **덮어쓰기 가드**: 위 규칙으로 기존 행이 매칭됐는데 그 행이 `isLocal != true`(공식 저장소/공식 확장)이면
+  `--force` 없이 **거부**합니다 (`refusing to overwrite non-local source <id> \`<name>\` (<lang>):
+  isLocal=false; pass --force ...`, exit 1, DB 무변경). `--force`를 명시한 경우에만 그 행을 로컬 확장으로
+  덮어씁니다. `isLocal=true`인 로컬 확장 갱신은 `--force` 없이 그대로 동작합니다.
 - 기록 필드는 Dart `mgdb.dart`/백업 JSON과 동일합니다: `headers:""`, `supportLatest:true`,
   `isActive:true`, `isAdded:true`, `isManga:(type==manga)`, `itemType:0|1|2`,
   `sourceCodeLanguage:1`(javascript), `sourceCode:<파일 내용>`, `isLocal:true`,
@@ -54,8 +58,43 @@ mgctl add-ext <extension.js> [--name N] [--lang L] [--type manga|anime|novel]
 - 같은 확장을 다시 실행하면 새 행을 만들지 않고 기존 행의 `sourceCode`·`version`·`versionLast`·
   `updatedAt` 등을 갱신합니다(`updated extension ...` 출력, 중복 0). 새로 넣을 때는
   `added extension ...`을 출력합니다.
-- 다른 쓰기 명령과 같이 실행 전 자동 백업을 만들고, 앱이 DB를 열고 있으면 거부합니다.
+- 다른 쓰기 명령과 같이 `<db_dir>/.mgctl.lock`에 `flock(LOCK_EX)`을 걸어 병렬 `mgctl` 쓰기를 직렬화하고,
+  실행 전 자동 백업을 만들고, 앱이 DB를 열고 있으면 거부합니다. DB 열기가 실패하면 400ms 뒤 1회 재시도합니다.
   실패 시 트랜잭션은 롤백됩니다.
+
+### SPA 확장 등록 워크플로 (`scripts/probe.py`)
+
+SPA(React/Vite 등)는 정적 HTML에 목록이 없으므로 JS 번들에서 API를 찾습니다.
+Rust CLI에 별도 `probe`/`ext-new` 명령은 없고, 저장소의 `scripts/probe.py`(표준 라이브러리만 사용)로
+후보 사이트 HTML을 일괄 프로브한 뒤 번들에서 `/api/...`를 확인합니다.
+
+```sh
+DB="$HOME/문서/Mangayomi/databases"
+SCRATCH="$HOME/ShareDrive/Hermes/.hermes/cache/scratch/mangayomi-probe"
+mkdir -p "$SCRATCH"
+
+# 1) 프로브: live.json(또는 URL들) → 사이트별 HTTP 상태/오류 기록 + HTML 저장 + 특징 추출
+python3 scripts/probe.py --live live.json --out "$SCRATCH" --json "$SCRATCH/probe.json"
+python3 scripts/probe.py https://anilife01.tv --out "$SCRATCH"        # 결과 JSON은 stdout
+
+# 2) SPA면 scripts[]의 JS 번들에서 API 경로 찾기 (예: anilife01.tv)
+curl -sL -A "Mozilla/5.0" https://anilife01.tv/assets/index-*.js \
+  | grep -oE '/api/[A-Za-z0-9_/?=&.-]+' | sort -u
+
+# 3) JS 확장 작성 — Client.get + regex/JSON만 사용 (Document/SharedPreferences/this.source 미지원)
+#    단위 검증 게이트: popular>0 & (chapters|episodes)>0 & (pages|videos)>0, fetch 타임아웃 15s
+#    실패 시 exit 1. 통과한 확장만 등록.
+
+# 4) 등록(멱등) + 검증 — 앱이 종료된 상태에서만 실행, 백업은 scratch로
+mgctl --dir "$DB" --backup-dir "$SCRATCH/backups" add-ext AniLife.js
+mgctl --dir "$DB" verify
+mgctl --dir "$DB" status
+```
+
+`scripts/probe.py` 결과(JSON 배열) 레코드: `name`, `itemType`, `final`, `status`, `error` +
+성공 시 `url`, `len`, `file`(저장한 HTML), `title`, `gen`(`<meta name="generator">`), `forms`(action들),
+`inputs`(name들), `scripts`(`<script src>`들), `wp`/`gnu`/`xe`/`m3u8` 힌트, `api`(HTML 안의 `/api/...` 후보).
+연결 오류·비200 응답도 레코드로 남기고 다음 사이트로 계속 진행합니다.
 
 ### 삭제·정리·저장소
 
@@ -81,10 +120,13 @@ mgctl add-ext <extension.js> [--name N] [--lang L] [--type manga|anime|novel]
 
 ### 안전장치
 
-- **쓰기 전 자동 백업**: `mangayomiDb-<millis>.isar` 파일을 백업 디렉터리에 복사합니다.
+- **쓰기 직렬화**: 쓰기 명령은 `<db_dir>/.mgctl.lock`에 배타 `flock`을 잡고 실행됩니다(병렬 `add-ext` 시
+  같은 ms 백업 충돌·`MdbxError (17): File exists` 방지). DB 열기 실패 시 400ms 후 1회 재시도합니다.
+- **쓰기 전 자동 백업**: `mangayomiDb-<millis>-<pid>.isar` 파일을 백업 디렉터리에 복사합니다.
 - **실행 중 앱 감지**: `/proc/<pid>/fd`에서 대상 `mangayomiDb.isar`를 열고 있는 프로세스를 찾아
   `database ... is open by <pid>(<comm>) — close Mangayomi first`로 거부합니다.
-  (libmdbx가 DB를 열고 있는 동안 락을 잡으므로 실제 락 보유 여부를 그대로 확인합니다.)
+  (libmdbx가 DB를 열고 있는 동안 락을 잡으므로 실제 락 보유 여부를 그대로 확인합니다.
+  읽기 명령(`status`/`search`/`verify`/`repos`/`backup`)도 같은 검사를 거치므로 검증은 앱 종료 중에만 가능합니다.)
 - **단일 트랜잭션**: `isar_txn_begin(sync)` → 작업 → `isar_txn_finish(commit)`.
   중간 오류 시 트랜잭션 가드의 `Drop`이 abort를 호출합니다.
 - **`mgctl verify`**: Isar 코어의 `isar_instance_verify`로 무결성 확인.
@@ -224,15 +266,20 @@ Commands: `status`, `nsfw on|off`, `repos`, `install <backup.json>`, `add-ext <f
 `rm-repo <jsonUrl>`, `search <text>`, `verify`, `backup [dest]`; global options `--dir`,
 `--backup-dir`, `--libisar`.
 
-Writes are guarded by an automatic DB backup, an open-file lock check
-(`/proc/<pid>/fd`), and a single Isar write transaction. `install` merges `extensions` and
-`extension_repositories` idempotently (skipping `isAdded=true` ids and duplicate repo URLs).
-`add-ext` parses the first `mangayomiSources` JS object (leniently), reuses an existing id for
-the same name+baseUrl or name+lang (else FNV-1a 32-bit of name, NUL, baseUrl masked to 31 bits),
-and imports/updates one local JavaScript source idempotently. `rm-ext` deletes by exact id or
-case-insensitive name substring; `cleanup-lang` deletes added sources listed in a backup JSON
-whose lang does not start with the kept language; `add-repo`/`rm-repo` merge/remove settings
-repository entries by `jsonUrl`.
+Writes are guarded by an automatic DB backup (`mangayomiDb-<millis>-<pid>.isar`), an
+exclusive `flock` on `<db_dir>/.mgctl.lock` (parallel writes serialize; DB open is retried
+once after 400ms), an open-file lock check (`/proc/<pid>/fd`), and a single Isar write
+transaction. `install` merges `extensions` and `extension_repositories` idempotently
+(skipping `isAdded=true` ids and duplicate repo URLs). `add-ext` parses the first
+`mangayomiSources` JS object (leniently), reuses an existing id for the same name+baseUrl
+or name+lang (else FNV-1a 32-bit of name, NUL, baseUrl masked to 31 bits), and
+imports/updates one local JavaScript source idempotently. Matching a non-local source
+(`isLocal != true`) is refused unless `--force` is passed; local updates need no flag.
+`scripts/probe.py` is the stdlib-only SPA/site probe helper (status, title, forms, script
+URLs, `/api/...` candidates). `rm-ext` deletes by exact id or case-insensitive name
+substring; `cleanup-lang` deletes added sources listed in a backup JSON whose lang does
+not start with the kept language; `add-repo`/`rm-repo` merge/remove settings repository
+entries by `jsonUrl`.
 
 A Rattle port lives in `rattle/`; build it with `./rattle/build.sh o3` (see `rattle/README.md`).
 Benchmarks: Rust release 51ms/50ms/83ms (status/search/install CPU median) vs Rattle `-O3`

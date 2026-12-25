@@ -1,10 +1,35 @@
 //! Database file backup and running-app detection.
 
-use crate::ffi::time;
-use crate::util::ascii_lower;
+use crate::ffi::{creat, flock, time};
+use crate::util::{ascii_lower, cstr_bytes};
 use std::fs;
 
 pub const DB_FILE: &str = "mangayomiDb.isar";
+
+const LOCK_EX: i32 = 2;
+
+/// Acquires the per-DB exclusive lock file and returns its descriptor.
+///
+/// The descriptor stays open for the life of the process, so the advisory lock
+/// serializes parallel write commands until exit.
+pub fn lock_db(db_dir: &str) -> Result<i32, String> {
+    match fs::create_dir_all(db_dir) {
+        Ok(()) => {}
+        Err(e) => return Err(format!("cannot create db dir {}: {}", db_dir, e)),
+    }
+    let mut path = String::from(db_dir);
+    path.push_str("/.mgctl.lock");
+    let cpath = cstr_bytes(path.as_str());
+    let fd = unsafe { creat(cpath.as_ptr(), 0o600) };
+    if fd < 0 {
+        return Err(format!("cannot open lock file {}", path));
+    }
+    let rc = unsafe { flock(fd, LOCK_EX) };
+    if rc != 0 {
+        return Err(format!("cannot lock {}", path));
+    }
+    Ok(fd)
+}
 
 /// Copies the isar database file into `backup_dir` and returns the new path.
 pub fn backup_db(db_dir: &str, backup_dir: &str) -> Result<String, String> {
@@ -14,7 +39,8 @@ pub fn backup_db(db_dir: &str, backup_dir: &str) -> Result<String, String> {
         Err(e) => return Err(format!("cannot create backup dir {}: {}", backup_dir, e)),
     }
     let secs = unsafe { time(core::ptr::null_mut()) };
-    let dest = format!("{}/mangayomiDb-{}.isar", backup_dir, secs);
+    let pid = std::process::id();
+    let dest = format!("{}/mangayomiDb-{}-{}.isar", backup_dir, secs, pid);
     let bytes = match fs::read(src.as_str()) {
         Ok(b) => b,
         Err(e) => return Err(format!("cannot read {}: {}", src, e)),

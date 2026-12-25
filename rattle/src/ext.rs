@@ -16,6 +16,7 @@ pub struct AddExtArgs {
     pub base_url: String,
     pub icon_url: String,
     pub nsfw: bool,
+    pub force: bool,
 }
 
 struct ParsedSource {
@@ -591,6 +592,8 @@ pub fn add_ext(db: &Db, args: &AddExtArgs) -> Result<(), String> {
     let offsets = &db.sources.offsets;
     let mut by_base: i64 = 0;
     let mut by_lang: i64 = 0;
+    let mut base_local: bool = false;
+    let mut lang_local: bool = false;
     let mut ids: Vec<i64> = Vec::new();
     let mut r: usize = 0;
     while r < rows.len() {
@@ -610,16 +613,33 @@ pub fn add_ext(db: &Db, args: &AddExtArgs) -> Result<(), String> {
                 Some(s) => s,
                 None => String::from(""),
             };
+            let existing_local = object.bool(offsets, SRC_IS_LOCAL) == Some(true);
             if by_base == 0 && existing_base.as_str() == base_url.as_str() {
                 by_base = *row_id;
+                base_local = existing_local;
             }
             if by_lang == 0 && existing_lang.as_str() == lang.as_str() {
                 by_lang = *row_id;
+                lang_local = existing_local;
             }
         }
         r += 1;
     }
-    let existing: i64 = if by_base != 0 { by_base } else { by_lang };
+    let mut existing: i64 = 0;
+    let mut existing_local: bool = false;
+    if by_base != 0 {
+        existing = by_base;
+        existing_local = base_local;
+    } else {
+        existing = by_lang;
+        existing_local = lang_local;
+    }
+    if existing != 0 && !existing_local && !args.force {
+        return Err(format!(
+            "refusing to overwrite non-local source {} `{}` ({}): isLocal=false; pass --force to override an official/repository source",
+            existing, name, lang
+        ));
+    }
     let updated = existing != 0;
     let mut id: i64 = existing;
     if id == 0 {

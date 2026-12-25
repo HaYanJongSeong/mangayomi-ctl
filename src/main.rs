@@ -93,6 +93,9 @@ enum Command {
         /// Mark the extension as NSFW
         #[arg(long)]
         nsfw: bool,
+        /// Replace a non-local (official/repository) source with the same name
+        #[arg(long)]
+        force: bool,
     },
     /// Delete a source by exact id or name substring
     RmExt {
@@ -179,17 +182,17 @@ fn main() -> ExitCode {
 fn run() -> Result<()> {
     let cli = Cli::parse();
     let db_dir = cli.dir.unwrap_or_else(default_db_dir);
-    backup::ensure_db_free(&db_dir)?;
     let backup_dir = cli.backup_dir.unwrap_or_else(|| db_dir.join("backups"));
     let command = cli.command;
 
     if let Command::Backup { dest } = &command {
+        backup::ensure_db_free(&db_dir)?;
         let path = copy_backup(&db_dir, &backup_dir, dest.clone())?;
         println!("backup: {}", path.display());
         return Ok(());
     }
 
-    let backup_path = if matches!(
+    let write_op = matches!(
         &command,
         Command::Nsfw { .. }
             | Command::Install { .. }
@@ -198,7 +201,14 @@ fn run() -> Result<()> {
             | Command::CleanupLang { .. }
             | Command::AddRepo { .. }
             | Command::RmRepo { .. }
-    ) {
+    );
+    let _lock = if write_op {
+        Some(backup::lock_db(&db_dir)?)
+    } else {
+        None
+    };
+    backup::ensure_db_free(&db_dir)?;
+    let backup_path = if write_op {
         let path = backup::backup_db(&db_dir, &backup_dir)?;
         println!("backup: {}", path.display());
         path
@@ -207,7 +217,7 @@ fn run() -> Result<()> {
     };
 
     let libisar = resolve_libisar(cli.libisar)?;
-    let db = Db::open(&libisar, &db_dir)?;
+    let db = open_db(&libisar, &db_dir, write_op)?;
     match command {
         Command::Status => commands::status(&db),
         Command::Nsfw { value } => commands::set_nsfw(&db, matches!(value, Toggle::On)),
@@ -227,6 +237,7 @@ fn run() -> Result<()> {
             base_url,
             icon_url,
             nsfw,
+            force,
         } => {
             let options = ext::AddExtOptions {
                 name,
@@ -235,6 +246,7 @@ fn run() -> Result<()> {
                 base_url,
                 icon_url,
                 nsfw,
+                force,
             };
             ext::add_ext(&db, &file, &options).with_context(|| {
                 format!(
@@ -281,6 +293,20 @@ fn run() -> Result<()> {
                     )
                 })
         }
+    }
+}
+
+/// Opens the database, retrying once after a short pause for serialized writes.
+fn open_db(libisar: &Path, db_dir: &Path, retry: bool) -> Result<Db> {
+    match Db::open(libisar, db_dir) {
+        Ok(db) => Ok(db),
+        Err(first) if retry => {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            Db::open(libisar, db_dir).map_err(|second| {
+                first.context(format!("retry after 400ms also failed: {second:#}"))
+            })
+        }
+        Err(err) => Err(err),
     }
 }
 

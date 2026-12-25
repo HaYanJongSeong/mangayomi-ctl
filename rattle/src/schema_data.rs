@@ -9,6 +9,7 @@ pub const SOURCE_PROPS: usize = 37;
 pub const SETTINGS_PROPS: usize = 262;
 
 pub const SRC_IS_ADDED: usize = 11;
+pub const SRC_IS_LOCAL: usize = 13;
 pub const SRC_ITEM_TYPE: usize = 19;
 pub const SRC_LANG: usize = 20;
 pub const SRC_NAME: usize = 22;
